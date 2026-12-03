@@ -60,37 +60,93 @@ function describeFilters(c) {
   return parts.length ? t("Only {f}", { f: parts.join(" · ") }) : "";
 }
 
+// ---------- one grid for charts and panels, in the saved order; cards are moved by dragging their ⠿ handle ----------
+let dragged = null;
+const layout = () => { try { return JSON.parse(container.dataset.layout || "[]"); } catch { return []; } };
+
+function arrange(cards) {
+  // Saved order first; new charts and panels after it (charts, then panels)
+  const pos = new Map(layout().map((k, i) => [k, i]));
+  const rank = (el) => (pos.has(el.dataset.key) ? pos.get(el.dataset.key) : 10000 + (el.dataset.key.startsWith("w:") ? 1000 : 0));
+  cards.map((el, i) => [rank(el), i, el]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).forEach(([, , el]) => container.appendChild(el));
+}
+
+async function saveLayout() {
+  const order = [...container.children].map((el) => el.dataset.key).filter((k) => k && k !== "c:none");
+  container.dataset.layout = JSON.stringify(order);
+  await api("/api/dashboard/layout", { order });
+}
+
+function enableDrag() {
+  container.querySelectorAll(":scope > [data-key]").forEach((card) => {
+    const handle = card.querySelector(".drag-handle");
+    if (!handle || card.dataset.dragReady) return;
+    card.dataset.dragReady = "1";
+    handle.addEventListener("mousedown", () => { card.draggable = true; });
+    card.addEventListener("dragstart", (e) => {
+      dragged = card;
+      card.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", card.dataset.key);
+    });
+    card.addEventListener("dragend", () => {
+      card.draggable = false;
+      card.classList.remove("dragging");
+      dragged = null;
+      saveLayout();
+    });
+  });
+}
+document.addEventListener("mouseup", () => container.querySelectorAll("[draggable=true]").forEach((c) => { if (c !== dragged) c.draggable = false; }));
+container.addEventListener("dragover", (e) => {
+  if (!dragged) return;
+  e.preventDefault();
+  const target = e.target.closest("#charts > [data-key]");
+  if (!target || target === dragged) return;
+  const r = target.getBoundingClientRect();
+  const before = e.clientX < r.left + r.width / 2;          // left half: before it, right half: after it
+  container.insertBefore(dragged, before ? target : target.nextSibling);
+});
+container.addEventListener("drop", (e) => { if (dragged) e.preventDefault(); });
+
+// Cards never grow without limit: long legends, rankings and bar charts get pages
+const BAR_PAGE = 10;
+
 function render() {
   instances.splice(0).forEach((i) => i.destroy());
+  container.querySelectorAll(':scope > [data-key^="c:"]').forEach((el) => el.remove());
+  const panels = [...container.querySelectorAll(':scope > [data-key^="w:"]'),
+                  ...document.querySelectorAll('#widget-pool > [data-key]')];
+  const tmp = document.createElement("div");
   if (!charts.length) {
-    container.innerHTML = `<div class="card muted">${t("No charts. Press")} <b>${t("+ New chart")}</b>.</div>`;
-    return;
-  }
-  container.innerHTML = charts.map((c, idx) => {
+    tmp.innerHTML = `<div class="card muted" data-key="c:none">${t("No charts. Press")} <b>${t("+ New chart")}</b>.</div>`;
+  } else tmp.innerHTML = charts.map((c, idx) => {
     const n = c.data.labels.length;
-    const h = c.kind === "bar" ? Math.max(120, n * 28 + 30) : 240;
+    const h = c.kind === "bar" ? Math.max(120, Math.min(n, BAR_PAGE) * 28 + 30) : 240;   // bars: one page high
     const sub = [describeFilters(c),
       ["package_version", "oldest_version"].includes(c.dimension) ? t("Package: {p}", { p: c.package }) : "",
       c.dimension === "tag_key" ? t("Key: {p}", { p: c.package }) : ""].filter(Boolean).join(" · ");
     const ranking = c.data.ranking && (c.data.ranking.length
-      ? `<table class="ranking"><thead><tr><th>#</th><th>${t("Server")}</th><th>${t("Version")}</th><th>${t("OS")}</th></tr></thead><tbody>` +
+      ? `<table class="ranking paged" data-page-fit><thead><tr><th>#</th><th>${t("Server")}</th><th>${t("Version")}</th><th>${t("OS")}</th></tr></thead><tbody>` +
         c.data.ranking.map((r, i) => `<tr><td class="muted">${i + 1}</td><td><a href="${esc(r.link)}">${esc(r.server)}</a></td>
           <td class="mono small">${esc(r.version)}${r.package !== c.package ? ` <span class="muted">(${esc(r.package)})</span>` : ""}</td>
-          <td class="small">${esc(r.os)}</td></tr>`).join("") + "</tbody></table>"
+          <td class="small">${esc(r.os)}</td></tr>`).join("") + `</tbody></table><div class="pager"></div>`
       : `<p class="muted small">${t("No server has that package with these filters.")}</p>`);
-    return `<div class="chart-card">
-      <div class="ch-head"><h2>${esc(c.title)}</h2>
+    return `<div class="chart-card" data-key="c:${c.id}">
+      <div class="ch-head"><span class="drag-handle" title="${t("Drag to move")}">⠿</span><h2>${esc(c.title)}</h2>
         <span class="muted small">${t("{n} servers", { n: c.data.total })}</span>
-        <button title="${t("Mover a la izquierda")}" onclick="moveChart(${c.id},-1)" ${idx === 0 ? "disabled" : ""}>←</button>
-        <button title="${t("Mover a la derecha")}" onclick="moveChart(${c.id},1)" ${idx === charts.length - 1 ? "disabled" : ""}>→</button>
-        <button title="${t("Editar")}" onclick="openEditor(${c.id})">${t("Edit")}</button>
+        <button title="${t("Edit")}" onclick="openEditor(${c.id})">${t("Edit")}</button>
         <button title="${t("Eliminar")}" onclick="deleteChart(${c.id})">${t("Delete")}</button></div>
       ${sub ? `<div class="ch-sub">${esc(sub)}</div>` : ""}
       ${ranking ? ranking : n ? `<div class="chart-box" style="height:${h}px"><canvas id="cv-${c.id}" role="img" aria-label="${esc(c.title)}"></canvas></div>
-             ${c.kind !== "bar" ? `<ul class="chart-legend" id="lg-${c.id}"></ul>` : ""}`
+             ${c.kind !== "bar" ? `<ul class="chart-legend paged" data-page-fit id="lg-${c.id}"></ul><div class="pager"></div>` : `<div class="pager" id="pg-${c.id}"></div>`}`
           : `<p class="muted small">${t("No data with these filters.")}</p>`}
     </div>`;
   }).join("");
+  arrange([...tmp.children, ...panels]);
+  enableDrag();
+  // Tables of panels and rankings: as many rows as fit in the card (legends: when they are drawn)
+  container.querySelectorAll("table.paged[data-page-fit]").forEach(paginate);
   charts.forEach((c) => c.data.labels.length && !c.data.ranking && draw(c));
 }
 
@@ -98,19 +154,21 @@ function draw(c) {
   const { labels, values, links } = c.data;
   const total = values.reduce((a, b) => a + b, 0);
   const pct = (v) => (total ? Math.round((v / total) * 100) : 0);
-  const go = (i) => { if (links[i]) location.href = links[i]; };
+  let offset = 0;                     // bar charts with pages: index of the first bar shown
+  const go = (i) => { if (links[offset + i]) location.href = links[offset + i]; };
   const tooltip = {
     backgroundColor: "rgba(20,22,28,.95)", titleColor: "#fff", bodyColor: "#e3e7ef", padding: 10, cornerRadius: 6,
-    callbacks: { label: (ctx) => ` ${t("{n} servers ({p}%)", { n: ctx.raw, p: pct(ctx.raw) })}${links[ctx.dataIndex] ? " · " + t("click to view") : ""}` },
+    callbacks: { label: (ctx) => ` ${t("{n} servers ({p}%)", { n: ctx.raw, p: pct(ctx.raw) })}${links[offset + ctx.dataIndex] ? " · " + t("click to view") : ""}` },
   };
-  const onHover = (e, els) => { e.native.target.style.cursor = els.length && links[els[0].index] ? "pointer" : "default"; };
+  const onHover = (e, els) => { e.native.target.style.cursor = els.length && links[offset + els[0].index] ? "pointer" : "default"; };
   const onClick = (e, els) => els.length && go(els[0].index);
   const el = document.getElementById("cv-" + c.id);
 
   if (c.kind === "bar") {
-    instances.push(new Chart(el, {
+    const colorsOf = (ls) => ls.map((l) => (isOther(l) ? OTHER : SERIES[0]));
+    const chart = new Chart(el, {
       type: "bar",
-      data: { labels, datasets: [{ data: values, backgroundColor: labels.map((l) => (isOther(l) ? OTHER : SERIES[0])),
+      data: { labels: labels.slice(0, BAR_PAGE), datasets: [{ data: values.slice(0, BAR_PAGE), backgroundColor: colorsOf(labels.slice(0, BAR_PAGE)),
         borderRadius: 4, borderSkipped: "start", maxBarThickness: 18, categoryPercentage: 0.8 }] },
       options: {
         indexAxis: "y", maintainAspectRatio: false, animation: { duration: 300 }, onHover, onClick,
@@ -121,7 +179,17 @@ function draw(c) {
             callback(v) { const l = this.getLabelForValue(v); return l.length > 24 ? l.slice(0, 23) + "…" : l; } } },
         },
       },
-    }));
+    });
+    instances.push(chart);
+    const pager = document.getElementById("pg-" + c.id);
+    if (pager) pagerControls(pager, Math.ceil(labels.length / BAR_PAGE), (p) => {
+      offset = p * BAR_PAGE;
+      const ls = labels.slice(offset, offset + BAR_PAGE);
+      chart.data.labels = ls;
+      chart.data.datasets[0].data = values.slice(offset, offset + BAR_PAGE);
+      chart.data.datasets[0].backgroundColor = colorsOf(ls);
+      chart.update();
+    });
     return;
   }
 
@@ -139,6 +207,7 @@ function draw(c) {
     return `<li title="${esc(l)}"><span class="sw" style="background:${colors[i]}"></span><span class="lb">${name}</span>
       <span class="vl">${values[i]} · ${pct(values[i])}%</span></li>`;
   }).join("");
+  paginate(document.getElementById("lg-" + c.id));
 }
 
 async function load() {
@@ -150,7 +219,7 @@ async function load() {
 
 // Checks every 5 s whether the inventory changed (scans, new VMs, tags...) and redraws.
 setInterval(async () => {
-  if (document.hidden || editor.open) return;
+  if (document.hidden || editor.open || dragged) return;      // never redraw in the middle of a drag
   try {
     const r = await api("/api/charts/version");
     if (r.version !== version) load();
@@ -216,3 +285,10 @@ async function moveChart(id, move) {
 }
 
 load();
+
+// The window changed size: the rows that fit in each card are recalculated
+let refitTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(refitTimer);
+  refitTimer = setTimeout(() => container.querySelectorAll("[data-page-fit]").forEach((el) => el.repage && el.repage()), 200);
+});

@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 
 from . import (backup, charts, collector, cve, db, eol, files, i18n, jobs, safety, ssh, syslog, terminal,
-               transfer, versions)
+               transfer, versions, watch)
 from .vault import derive as derive_key
 from .vault import vault
 
@@ -105,6 +105,7 @@ AUDIT_ACTIONS = {
     "terminal_abierta": "Terminal opened", "terminal_cerrada": "Terminal closed",
     "terminal_peligroso_confirmado": "Dangerous command confirmed (terminal)",
     "cve_consulta": "CVE lookup",
+    "cve_seguimiento": "Followed CVE",
     "comando_masivo": "Remote execution", "comando_peligroso_confirmado": "Dangerous command confirmed",
     "ejecucion_cancelada": "Run cancelled", "ficheros_root": "Files as root",
     "comando_guardado": "Command saved", "comando_eliminado": "Command deleted",
@@ -127,6 +128,11 @@ templates.env.globals["AUTHOR_URL"] = "https://www.linkedin.com/in/fmunozcano/"
 templates.env.globals["_"] = i18n._
 templates.env.globals["get_lang"] = i18n.get_lang
 templates.env.globals["js_i18n_src"] = i18n.js_src   # URL of the cached dictionary for the browser
+# Number of applications installed outside the packages, shown on the "Unmanaged software" tab
+templates.env.globals["unmanaged_apps"] = lambda: len({unmanaged_app(r["path"]) for r in db.q("SELECT path FROM unmanaged")}) \
+    if vault.initialized else 0
+# Number of followed CVEs, shown next to its menu entry (a single cheap count)
+templates.env.globals["watch_count"] = lambda: db.q1("SELECT COUNT(*) n FROM cve_watch")["n"] if vault.initialized else 0
 templates.env.globals["auth_need"] = lambda vm: ssh.needs(vm)
 # Changing this number forces users to accept the legal notice again
 DISCLAIMER_VERSION = "1"
@@ -331,7 +337,7 @@ def same_origin(headers):
     return urlparse(origin).netloc == headers.get("host")
 
 
-PUBLIC = ("/login", "/setup", "/static/", "/lang")
+PUBLIC = ("/login", "/setup", "/static/", "/lang", "/favicon.ico")
 LANG_COOKIE = "lcc_lang"
 
 
@@ -364,8 +370,8 @@ async def guard(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
-    # Nothing is cached (pages hold inventory data), except the public, versioned translation dictionary
-    if not (path.startswith("/lang/") and path.endswith(".js")):
+    # Nothing is cached (pages hold inventory data), except the public translation dictionary and the icon
+    if not ((path.startswith("/lang/") and path.endswith(".js")) or path == "/favicon.ico"):
         response.headers["Cache-Control"] = "no-store"
     # CSP: even if a script got in (e.g. through malicious data from a server), it could not send anything out
     # or load external resources. The pages use inline scripts, which is why 'unsafe-inline' is allowed.
@@ -383,6 +389,13 @@ def new_session(response):
     sessions[token] = time.time() + SESSION_IDLE
     response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict")
     return response
+
+
+@app.get("/favicon.ico")
+async def favicon():
+    """Browsers ask for /favicon.ico by themselves: the same icon as the pages (SVG)."""
+    return FileResponse(os.path.join(APP_DIR, "static", "favicon.svg"), media_type="image/svg+xml",
+                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/lang/{lang}.js")
@@ -533,11 +546,33 @@ async def dashboard(request: Request):
                   eol_count=os_states.count("eol"), eol_soon=os_states.count("soon"),
                   dimensions=charts.DIMENSIONS, kinds=charts.KINDS, tags=all_tags(),
                   all_clients=distinct("client"), envs=distinct("environment"),
-                  widgets=dashboard_widgets(), widget_names=WIDGETS, ranking_size=charts.RANKING_SIZE)
+                  widgets=dashboard_widgets(), widget_names=WIDGETS, ranking_size=charts.RANKING_SIZE,
+                  watched=watch.overview(), event_labels=watch.EVENT_LABELS, layout=dashboard_layout())
+
+
+def dashboard_layout():
+    """Saved order of the dashboard cards, charts and panels together: ["c:12", "w:errors", ...]."""
+    try:
+        order = json.loads(db.get_setting("dashboard_layout", "null") or "null")
+    except ValueError:
+        order = None
+    return [k for k in order if isinstance(k, str)] if isinstance(order, list) else []
+
+
+@app.post("/api/dashboard/layout")
+async def dashboard_layout_save(request: Request):
+    order = (await request.json()).get("order")
+    if not isinstance(order, list):
+        return JSONResponse({"error": "Invalid order"}, status_code=400)
+    valid = [k for k in dict.fromkeys(order) if isinstance(k, str)
+             and (re.fullmatch(r"c:\d+", k) or (k.startswith("w:") and k[2:] in WIDGETS))]
+    db.set_setting("dashboard_layout", json.dumps(valid[:200]))
+    return {"ok": True}
 
 
 # Fixed dashboard blocks (below the charts): they can be removed, moved and added back
-WIDGETS = {"clients": "By organization", "stale": "Longest without updates", "errors": "Errors in the last scan"}
+WIDGETS = {"clients": "By organization", "stale": "Longest without updates", "errors": "Errors in the last scan",
+           "watch": "Followed CVEs"}
 
 
 def dashboard_widgets():
@@ -980,6 +1015,7 @@ async def vm_detail(request: Request, vm_id: int):
         return redirect("/vms")
     jump = db.q1("SELECT id, name, host FROM vms WHERE id=?", (vm["jump_vm_id"],)) if vm["jump_vm_id"] else None
     return render(request, "vm_detail.html", vm=vm, vm_tags=tags_by_vm().get(vm_id, []), jump=jump,
+                  unmanaged=unmanaged_rows(vm_id),
                   eol_os=eol.os_status(vm), eol_apps=eol.app_status(vm_id, vm["os_id"]), eol_ready=eol.last_update() is not None,
                   packages=db.q("SELECT * FROM packages WHERE vm_id=? ORDER BY container IS NOT NULL, container, name",
                                 (vm_id,)),
@@ -1489,11 +1525,96 @@ async def cve_page(request: Request):
                                 for c in sorted({r["client"] or "" for r in results})])
         ctx.update(results=shown, all_count=len(results), counts=counts, sources=sources, info=cve.info_of(data),
                    vendor=cve.vendor_summary(data), unevaluated=cve.unevaluated(data),
+                   watched=watch.get(cve_id), watch_history=watch.history(cve_id),
+                   watch_events=watch.events(cve_id, limit=20), event_labels=watch.EVENT_LABELS,
                    kev=cve.kev_info(cve_id), kev_loaded=cve.kev_loaded(), fetched_at=data.get("fetched_at"),
                    missing_sources=cve.missing_sources(), qs=urlencode(p, doseq=True),
                    vulnerable_ids=sorted({r["vm_id"] for r in shown      # respects the filters
                                           if r["state"] in cve.BAD_STATES}))
     return render(request, "cve.html", states=cve.STATE_LABELS, **ctx)
+
+
+# ---------- followed CVEs ----------
+
+async def check_watch(cve_id):
+    """Asks the sources again (no cache) and records the result and its changes."""
+    data, results, _ = await cve_result(cve_id, refresh=True)
+    return watch.record(cve_id, results, cve._failed(data["sources"]))
+
+
+# ---------- software that no package installed ----------
+
+def unmanaged_app(path):
+    """Application a path belongs to: /opt/jira/jre/bin/java -> /opt/jira; /usr/local/bin/x -> itself."""
+    parts = path.split("/")
+    return "/".join(parts[:3]) if len(parts) > 3 and parts[1] in ("opt", "srv") else path
+
+
+def probe_for(path, probes):
+    """Name of the version probe that already covers this program (same executable name), or None."""
+    return probes.get(path.rsplit("/", 1)[-1])
+
+
+def unmanaged_rows(vm_id=None):
+    probes = {r["bin"]: r["name"] for r in db.q("SELECT name, bin FROM probes WHERE enabled=1")}
+    sql = ("SELECT u.vm_id, u.path, u.running, v.name vm_name, v.client FROM unmanaged u JOIN vms v ON v.id=u.vm_id"
+           + (" WHERE u.vm_id=?" if vm_id else "") + " ORDER BY u.running DESC, u.path")
+    return [{**dict(r), "app": unmanaged_app(r["path"]), "exe": r["path"].rsplit("/", 1)[-1],
+             "probe": probe_for(r["path"], probes)} for r in db.q(sql, (vm_id,) if vm_id else ())]
+
+
+@app.get("/software/unmanaged")
+async def unmanaged_page(request: Request):
+    """Every server's software installed outside the packages, grouped by application."""
+    groups = {}
+    for r in unmanaged_rows():
+        g = groups.setdefault(r["app"], {"app": r["app"], "servers": {}, "exes": {}, "running": set(),
+                                         "probes": set()})
+        g["servers"][r["vm_id"]] = r["vm_name"]
+        g["exes"][r["exe"]] = r["path"]
+        if r["running"]:
+            g["running"].add(r["vm_id"])
+        if r["probe"]:
+            g["probes"].add(r["probe"])
+    apps = sorted(groups.values(), key=lambda g: (-len(g["running"]), -len(g["servers"]), g["app"]))
+    scanned = db.q1("SELECT COUNT(DISTINCT vm_id) n FROM unmanaged")["n"]
+    return render(request, "unmanaged.html", apps=apps, scanned=scanned)
+
+
+@app.get("/cve/watch")
+async def cve_watch_page(request: Request):
+    return render(request, "cve_watch.html", watched=watch.overview(),
+                  events=watch.events(limit=40), event_labels=watch.EVENT_LABELS)
+
+
+@app.post("/cve/watch")
+async def cve_watch_add(request: Request):
+    form = await request.form()
+    cve_id = cve.normalize(form.get("cve"))
+    if not cve_id:
+        return redirect("/cve")
+    watch.follow(cve_id, form.get("note", ""))
+    db.audit("cve_seguimiento", f"{cve_id} followed")
+    if not (watch.get(cve_id) or {})["checked_at"]:
+        await check_watch(cve_id)                  # first check right away
+    return redirect(f"/cve?id={cve_id}")
+
+
+@app.post("/cve/watch/{cve_id}/check")
+async def cve_watch_check(cve_id: str):
+    cve_id = cve.normalize(cve_id)
+    if cve_id and watch.get(cve_id):
+        await check_watch(cve_id)
+    return redirect(f"/cve?id={cve_id}" if cve_id else "/cve/watch")
+
+
+@app.post("/cve/watch/{cve_id}/delete")
+async def cve_watch_delete(cve_id: str):
+    cve_id = cve.normalize(cve_id)
+    if cve_id:
+        watch.unfollow(cve_id)
+        db.audit("cve_seguimiento", f"{cve_id} no longer followed")
+    return redirect("/cve/watch")
 
 
 @app.get("/cve.csv")
@@ -2400,6 +2521,11 @@ async def maintenance_loop():
                     db.audit("limpieza_historial", f"{n} old records deleted")
             if online_due(86400):
                 await refresh_online_data()
+            # Followed CVEs: one per minute at most, so the checks are spread out
+            if vault.initialized and eol.enabled():
+                pending = watch.due()
+                if pending:
+                    await check_watch(pending[0])
         except Exception:
             pass
 

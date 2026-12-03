@@ -1226,3 +1226,86 @@ ES.update({
     "The product must look like vendor:product (e.g. grafana:grafana), not “{v}”": "El producto debe tener la forma fabricante:producto (p. ej. grafana:grafana), no “{v}”",
     "installed outside the package manager: {p}": "instalado fuera del gestor de paquetes: {p}"
 })
+
+# Followed CVEs
+ES.update({
+    "Followed CVEs": "CVE en seguimiento",
+    "Followed CVE": "CVE en seguimiento",
+    "Followed since {d}": "En seguimiento desde {d}",
+    "· checked automatically every day": "· se revisa automáticamente cada día",
+    "· checked automatically every day, last {t}": "· se revisa automáticamente cada día, último {t}",
+    "Check now": "Revisar ahora",
+    "Stop following": "Dejar de seguir",
+    "Stop following {c}? Its history will be deleted.": "¿Dejar de seguir {c}? Se borrará su historial.",
+    "{e}: retried automatically in an hour.": "{e}: se reintentará automáticamente en una hora.",
+    "Note (optional): ticket, who was told…": "Nota (opcional): ticket, a quién se avisó…",
+    "Follow this CVE": "Seguir este CVE",
+    "Check it every day and keep the history of changes": "Revisarlo cada día y guardar el historial de cambios",
+    "Follow-up history": "Historial del seguimiento",
+    "· changes since it was followed": "· cambios desde que se sigue",
+    "No changes yet.": "Aún no hay cambios.",
+    "Check": "Revisión",
+    "Affected": "Afectados",
+    "No fix yet": "Sin parche aún",
+    "First check": "Primera revisión",
+    "Fix published": "Parche publicado",
+    "Newly affected": "Nuevos afectados",
+    "Check failed": "Revisión fallida",
+    "Sources that did not answer: {s}": "Fuentes que no respondieron: {s}",
+    "{a} affected, {b} patched": "{a} afectados, {b} parcheados",
+    "Each followed CVE is checked again every day (with the online data switch on): the sources are asked again and compared with the inventory, and the changes are recorded. To follow a CVE, look it up and press": "Cada CVE en seguimiento se revisa de nuevo cada día (con los datos en línea activados): se vuelve a preguntar a las fuentes, se compara con el inventario y se registran los cambios. Para seguir un CVE, búscalo y pulsa",
+    "Note": "Nota",
+    "Affected now": "Afectados ahora",
+    "Last check": "Última revisión",
+    "Last change": "Último cambio",
+    "since {d}": "desde {d}",
+    "(was {n})": "(eran {n})",
+    "No CVE is being followed yet.": "Aún no se sigue ningún CVE.",
+    "Latest changes": "Últimos cambios",
+    "No CVE followed yet: look one up in": "Aún no se sigue ningún CVE: búscalo en",
+    "and press \"Follow this CVE\".": "y pulsa \"Seguir este CVE\"."
+})
+
+ES.update({"What changed": "Qué cambió"})
+
+# Dashboard quick access
+ES.update({
+    "Look up CVE": "Buscar CVE",
+    "Look up a CVE: which servers are affected": "Buscar un CVE: qué servidores están afectados",
+    "Followed CVEs that still have affected servers": "CVE en seguimiento que aún tienen servidores afectados",
+    "Followed CVEs still affecting servers": "CVE en seguimiento con servidores afectados"
+})
+
+ES.update({"Lookup": "Búsqueda", "Followed CVEs ({n})": "CVE en seguimiento ({n})"})
+
+# Dashboard drag and drop
+ES.update({
+    "Drag to move": "Arrastra para mover",
+    "Charts and panels": "Gráficas y paneles",
+    "· drag them by ⠿ to place them anywhere · they refresh by themselves when the inventory changes": "· arrástralos por ⠿ para colocarlos donde quieras · se actualizan solos cuando cambia el inventario"
+})
+
+ES.update({"Previous": "Anterior", "Next": "Siguiente"})
+
+# Unmanaged software
+ES.update({
+    "Unmanaged software": "Software no gestionado",
+    "Unmanaged software ({n})": "Software no gestionado ({n})",
+    "Program": "Programa",
+    "Application": "Aplicación",
+    "Running": "En ejecución",
+    "detected by “{p}”": "detectado por “{p}”",
+    "Create detection": "Crear detección",
+    "Programs that no package installed (installed by hand, from a tarball, bundled with an application…): nobody patches them with": "Programas que no instaló ningún paquete (a mano, desde un tarball, incluidos en una aplicación…): nadie los parchea con",
+    ". Found by reading the running processes and": ". Se encuentran leyendo los procesos en marcha y",
+    "; nothing is run. Create a version detection to check them in the CVE lookup.": "; no se ejecuta nada. Crea una detección de versión para revisarlos en la búsqueda de CVE.",
+    "Nothing found (or the server has not been scanned since this check exists).": "No se ha encontrado nada (o el servidor no se ha escaneado desde que existe esta comprobación).",
+    "Programs that no package installed, on every server: installed by hand, from a tarball or bundled with an application (its own Java, its own OpenSSL…). Nobody patches them with": "Programas que no instaló ningún paquete, en todos los servidores: a mano, desde un tarball o incluidos en una aplicación (su propio Java, su propio OpenSSL…). Nadie los parchea con",
+    ", so they are worth a version detection: then the CVE lookup compares them with the software vendor's affected versions. Found by reading the running processes and": ", así que conviene crearles una detección de versión: así la búsqueda de CVE los compara con las versiones afectadas que publica el fabricante. Se encuentran leyendo los procesos en marcha y",
+    "; nothing is run on the servers.": "; no se ejecuta nada en los servidores.",
+    "No server has been scanned since this check exists: run a scan to fill this list.": "Ningún servidor se ha escaneado desde que existe esta comprobación: lanza un escaneo para rellenar esta lista.",
+    "Filter applications...": "Filtrar aplicaciones...",
+    "Programs": "Programas",
+    "Running on": "En ejecución en",
+    "Nothing found.": "No se ha encontrado nada."
+})

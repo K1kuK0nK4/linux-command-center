@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Search packages / affected servers</h1>
+<div class="tabs big" style="margin-bottom:16px">
+  <a href="/search">Packages</a>
+  <a href="/software/unmanaged" class="active">Unmanaged software{% if apps %}<span class="tab-count">{{ apps|length }}</span>{% endif %}</a>
+</div>
+<p class="muted">Programs that no package installed, on every server: installed by hand, from a tarball or bundled with an application
+  (its own Java, its own OpenSSL…). Nobody patches them with <code>dnf</code>/<code>apt</code>, so they are worth a version detection:
+  then the CVE lookup compares them with the software vendor's affected versions. Found by reading the running processes and
+  <code>/opt</code>, <code>/usr/local</code>, <code>/srv</code>; nothing is run on the servers.</p>
+{% if not scanned %}<div class="alert warn small">No server has been scanned since this check exists: run a scan to fill this list.</div>{% endif %}
+
+<div class="filters"><input data-filter="#um-table" placeholder="Filter applications..."></div>
+<div class="table-wrap" style="max-height:none;overflow:visible"><table id="um-table" class="paged" data-page-fit="window">
+  <thead><tr><th class="sortable">Application</th><th>Programs</th><th class="sortable">Servers</th>
+    <th class="sortable">Running on</th><th>Version detection</th></tr></thead>
+  <tbody>{% for a in apps %}<tr>
+    <td class="mono small"><b>{{ a.app }}</b></td>
+    {% set exes = a.exes.items()|list %}
+    <td class="mono small">{% for exe, path in exes[:6] %}<span title="{{ path }}">{{ exe }}</span>{{ ', ' if not loop.last }}{% endfor %}{% if exes|length > 6 %} … (+{{ exes|length - 6 }}){% endif %}</td>
+    <td data-sort="{{ a.servers|length }}"><details><summary>{{ a.servers|length }}</summary>
+      <div class="small">{% for vm_id, name in a.servers.items() %}<a href="/vms/{{ vm_id }}#unmanaged">{{ name }}</a>{{ ', ' if not loop.last }}{% endfor %}</div></details></td>
+    <td data-sort="{{ a.running|length }}">{% if a.running %}<span class="badge b-warn">{{ a.running|length }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td>{% if a.probes %}<span class="muted small">detected by “{{ a.probes|join('”, “') }}”</span>
+      {% else %}{% set exe = (a.exes.keys()|list)[0] %}<a class="btn" href="/settings?new_name={{ exe|urlencode }}&new_bin={{ exe|urlencode }}&new_command={{ (exe ~ ' --version')|urlencode }}#probes">Create detection</a>{% endif %}</td>
+  </tr>{% else %}<tr><td colspan="5" class="muted">Nothing found.</td></tr>{% endfor %}</tbody>
+</table><div class="pager"></div></div>
+{% endblock %}

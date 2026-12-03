@@ -7,7 +7,7 @@
 *Which of my servers are affected by the CVE that dropped this morning?* Answer it in seconds, across every
 organization, without installing anything on a single server.
 
-![Dashboard charts and a package search](docs/images/demo.gif)
+![Looking up a CVE from the dashboard: affected servers and its follow-up](docs/images/demo.gif)
 
 </div>
 
@@ -47,6 +47,8 @@ on the servers: it connects over SSH, reads, and disconnects.
   exploited in the wild (CISA KEV) are flagged, and the vendor's notes and mitigations are shown next to the
   result, because conditions such as "only if the module is enabled" still need a manual check. Only the CVE ID is
   sent to those public sources.
+- **Followed CVEs.** Follow a CVE and it is checked again every day: you see how many servers are still
+  affected, when a vendor publishes the missing fix and which servers got patched, also on the dashboard.
 - **End-of-life detection.** Operating systems and applications without security support are flagged using
   the public endoflife.date data. Applications are detected from the scanned packages, and the app tells apart
   what the distribution keeps patching from third-party packages (Docker, MySQL Community, NodeSource, EPEL…).
@@ -58,8 +60,12 @@ on the servers: it connects over SSH, reads, and disconnects.
   download and upload files over the same SSH connection.
 - **Built for many organizations.** Organizations, environments and coloured tags, with multi-select filters
   everywhere.
+- **Unmanaged software.** Programs that no package installed (running processes and `/opt`, `/usr/local`…) are
+  listed per server and across the inventory, without running anything; one click turns them into a version
+  detection so the CVE lookup checks them too.
 - **Dashboard and custom charts.** OS, kernels, package versions, patch age, containers… They refresh by
-  themselves and every bar or slice links to the servers behind it.
+  themselves, every bar or slice links to the servers behind it, and charts and panels can be placed anywhere
+  by dragging them.
 
 ## Security by design
 
@@ -79,13 +85,17 @@ This tool holds credentials to other people's servers, so it is built defensivel
 
 ## Screenshots
 
-| Dashboard | Inventory |
+| Dashboard | CVE lookup: affected servers |
 |---|---|
-| ![Dashboard](docs/images/dashboard.png) | ![Inventory](docs/images/inventory.png) |
-| **Search: affected servers** | **Server details** |
-| ![Package search](docs/images/search.png) | ![Server details](docs/images/server.png) |
-| **Containers inventoried from the inside** | **Remote execution** |
-| ![Containers](docs/images/containers.png) | ![Remote execution](docs/images/remote-execution.png) |
+| ![Dashboard](docs/images/dashboard.png) | ![CVE lookup](docs/images/cve-lookup.png) |
+| **Followed CVEs** | **Software installed outside the packages** |
+| ![Followed CVEs](docs/images/followed-cves.png) | ![Unmanaged software](docs/images/unmanaged.png) |
+| **Inventory** | **Server details and support status** |
+| ![Inventory](docs/images/inventory.png) | ![Server details](docs/images/server.png) |
+| **Package search** | **Containers inventoried from the inside** |
+| ![Package search](docs/images/search.png) | ![Containers](docs/images/containers.png) |
+| **Remote execution** | |
+| ![Remote execution](docs/images/remote-execution.png) | |
 
 <sub>All data in the screenshots is fictitious.</sub>
 

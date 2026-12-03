@@ -407,9 +407,12 @@ def _range_text(r):
 
 def vendor_summary(fetched):
     """The software vendor's view, for the page: [{via, vendor, product, ranges: [text]}]."""
-    return [{"via": e["via"], "vendor": e["vendor"], "product": e["product"],
-             "ranges": [_range_text(r) for r in e["ranges"] if r["status"] == "affected"]}
-            for e in vendor_data(fetched) if e["ranges"]]
+    out = []
+    for e in vendor_data(fetched):
+        ranges = [_range_text(r) for r in e["ranges"] if r["status"] == "affected"]
+        if ranges and str(e["product"]).strip():          # only products with affected versions
+            out.append({"via": e["via"], "vendor": e["vendor"], "product": e["product"], "ranges": ranges})
+    return out
 
 
 # ---------- comparison with the inventory ----------

@@ -66,6 +66,7 @@ a.tag:hover { text-decoration: none; border-color: var(--accent); }
 .activity { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--info-bg); border: 1px solid var(--border);
   border-radius: 8px; padding: 8px 12px; margin: -6px 0 16px; font-size: 13px; }
 .activity[hidden] { display: none; }
+[hidden] { display: none !important; }      /* hidden rows of paged tables and lists, whatever their display */
 details.multi { position: relative; display: inline-block; }
 details.multi > summary { list-style: none; cursor: pointer; padding: 7px 28px 7px 9px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--panel); min-width: 160px; max-width: 260px; white-space: nowrap; overflow: hidden;
@@ -133,13 +134,23 @@ nav.side .lang-switch { margin: 8px 18px 0; border-color: rgba(255,255,255,.15);
   background: transparent; color: var(--muted); }
 .chart-card .ch-head button:hover, .widget .ch-head button:hover { border-color: var(--border); color: var(--text); }
 .widget table { font-size: 13px; }
+.drag-handle { cursor: grab; color: var(--muted); font-size: 15px; line-height: 1; padding: 2px 4px 2px 0; user-select: none; }
+.drag-handle:hover { color: var(--text); }
+#charts > .dragging { opacity: .35; outline: 2px dashed var(--accent); outline-offset: 2px; }
+/* Dashboard cards: all the same height (aligned, never growing); their tables and legends show the rows that fit */
+#charts > [data-key]:not([data-key="c:none"]) { height: 470px; overflow: hidden; display: flex; flex-direction: column; }
+#charts > [data-key] > * { flex-shrink: 0; }
+#charts > [data-key] > .pager { margin-top: auto; padding-top: 6px; }
 .widget th, .widget td { padding: 6px 7px; }
 .widget td button { padding: 3px 9px; font-size: 12px; }
 .chart-card .ch-sub { color: var(--muted); font-size: 12px; margin: -4px 0 8px; }
 .chart-box { position: relative; height: 260px; }
-.pager { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
-.pager button { min-width: 30px; padding: 2px 8px; }
-.pager button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pager { display: flex; gap: 8px; margin-top: 8px; align-items: center; justify-content: flex-end; }
+.pager:empty { display: none; }
+.pager button { padding: 7px 14px; }               /* same size as the other buttons */
+.pager button:disabled { opacity: .4; cursor: default; }
+.pager .pg-n { color: var(--muted); min-width: 52px; text-align: center; }
+.chart-legend.paged { min-height: 0; }
 table.ranking { background: none; font-size: 13px; }
 table.ranking td, table.ranking th { padding: 5px 8px; }
 .chart-legend { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 3px 12px; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); font-size: 12.5px; }
@@ -157,6 +168,8 @@ nav.side a.active .ic { color: var(--accent); }
 nav.side .lock-btn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
 nav.side a:hover { background: rgba(255,255,255,.05); text-decoration: none; }
 nav.side a.active { border-left-color: var(--accent); background: rgba(255,255,255,.08); color: #fff; }
+.tab-count { display: inline-block; min-width: 20px; margin-left: 6px; padding: 0 6px; border-radius: 10px;
+  font-size: 11px; font-weight: 600; text-align: center; line-height: 18px; background: var(--accent); color: #fff; }
 nav.side form { margin-top: auto; padding: 0 18px; }
 main { flex: 1; padding: 22px 28px; min-width: 0; }
 h1 { font-size: 22px; margin: 0 0 16px; }
@@ -231,6 +244,8 @@ dl.info dt { color: var(--muted); } dl.info dd { margin: 0; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 12px; flex-wrap: wrap; }
 .tabs a { padding: 8px 14px; border-bottom: 2px solid transparent; color: var(--muted); }
 .tabs a.active { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+.tabs.big a { font-size: 15px; padding: 10px 20px; border-bottom-width: 3px; }
+.tabs.big a:not(.active) { color: var(--text); }
 .tab { display: none; } .tab.active { display: block; }
 pre.out { background: var(--panel-2); padding: 10px; border-radius: 6px; overflow: auto; max-height: 400px; margin: 6px 0;
   font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-all; }

@@ -103,10 +103,12 @@
       </tr>{% endfor %}
       <tr>
         <td class="muted small">New</td>
-        <td><input name="new_name" placeholder="mi-app" style="width:130px"></td>
-        <td><input name="new_bin" placeholder="/opt/miapp/bin/miapp" class="mono" style="width:120px"></td>
-        <td><input name="new_command" placeholder="/opt/miapp/bin/miapp --version" class="mono" style="width:200px"></td>
-        <td><input name="new_regex" placeholder="version ([\d.]+)" class="mono" style="width:200px"></td>
+        {% set q = request.query_params %}
+        <td><input name="new_name" placeholder="my-app" style="width:130px" value="{{ q.get('new_name', '') }}"></td>
+        <td><input name="new_bin" placeholder="myapp" class="mono" style="width:120px" value="{{ q.get('new_bin', '') }}"></td>
+        <td><input name="new_command" placeholder="myapp --version" class="mono" style="width:200px" value="{{ q.get('new_command', '') }}"></td>
+        <td><input name="new_regex" placeholder="version ([\d.]+)" class="mono" style="width:200px"
+                   value="{{ '(\\d+\\.\\d+[\\w.\\-]*)' if q.get('new_bin') else '' }}"></td>
         <td><input name="new_cpe" placeholder="grafana:grafana" class="mono" style="width:150px"></td>
         <td></td>
       </tr>

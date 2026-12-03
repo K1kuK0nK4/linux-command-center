@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>CVE lookup</h1>
+<div class="tabs big" style="margin-bottom:16px">
+  <a href="/cve" class="active">Lookup</a>
+  <a href="/cve/watch">Followed CVEs{% if watch_count() %}<span class="tab-count">{{ watch_count() }}</span>{% endif %}</a>
+</div>
 <div class="card">
 <form method="get" autocomplete="off" class="filters" style="margin:0">
   <input name="id" value="{{ cve_id or p.id or '' }}" placeholder="CVE-2024-6387" class="mono" style="width:220px" required autofocus>
@@ -26,16 +30,58 @@
     {% for name, status, err in sources %}<span class="badge {{ 'b-ok' if status == 'found' else 'b-bad' if status == 'error' else 'b-muted' }}"
       title="{{ err or ('Has data for this CVE' if status == 'found' else 'No record for this CVE') }}">{{ name }}: {{ 'data' if status == 'found' else 'error' if status == 'error' else 'no record' }}</span> {% endfor %}
     {% if fetched_at %}<span class="muted">· checked {{ fetched_at }}</span>{% endif %}</p>
+  {% if watched %}
+  <div class="filters" style="margin:12px 0 0">
+    <span class="badge b-ok">Followed since {{ watched.added_at }}</span>
+    {% if watched.note %}<span class="small">{{ watched.note }}</span>{% endif %}
+    <span class="muted small">· checked automatically every day{% if watched.checked_at %}, last {{ watched.checked_at }}{% endif %}</span>
+    <form method="post" action="/cve/watch/{{ cve_id }}/check" style="margin-left:auto"><button type="submit">Check now</button></form>
+    <form method="post" action="/cve/watch/{{ cve_id }}/delete"><button type="submit" data-confirm="Stop following {{ cve_id }}? Its history will be deleted.">Stop following</button></form>
+  </div>
+  {% if watched.last_error %}<div class="alert warn small" style="margin:8px 0 0">{{ watched.last_error }}: retried automatically in an hour.</div>{% endif %}
+  {% else %}
+  <form method="post" action="/cve/watch" class="filters" style="margin:12px 0 0">
+    <input type="hidden" name="cve" value="{{ cve_id }}">
+    <input name="note" placeholder="Note (optional): ticket, who was told…" maxlength="300" style="width:320px">
+    <button class="primary" type="submit" title="Check it every day and keep the history of changes">Follow this CVE</button>
+  </form>
+  {% endif %}
 </div>
+
+{% if watched %}
+<details class="card" {{ 'open' if watch_events }}>
+  <summary><b>Follow-up history</b> <span class="muted small">· changes since it was followed</span></summary>
+  <div class="grid" style="margin-top:10px">
+    <div>
+      <table>
+        <thead><tr><th>Date</th><th>What changed</th></tr></thead>
+        <tbody>{% for e in watch_events %}<tr><td class="small" style="white-space:nowrap">{{ e.at }}</td>
+          <td><span class="badge {{ 'b-ok' if e.kind in ('patched', 'fix_published') else 'b-bad' if e.kind == 'new_affected' else 'b-warn' if e.kind == 'check_failed' else 'b-muted' }}">{{ event_labels[e.kind] }}</span>
+            <span class="small">{{ e.detail }}</span></td></tr>
+        {% else %}<tr><td colspan="2" class="muted">No changes yet.</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <div>
+      <table>
+        <thead><tr><th>Check</th><th>Affected</th><th>No fix yet</th><th>Patched</th></tr></thead>
+        <tbody>{% for h in watch_history %}<tr><td class="small">{{ h.at }}</td>
+          <td class="{{ 'bad' if (h.vulnerable or 0) + (h.upstream_vulnerable or 0) + (h.vulnerable_nofix or 0) + (h.wontfix or 0) }}">{{ (h.vulnerable or 0) + (h.upstream_vulnerable or 0) + (h.vulnerable_nofix or 0) + (h.wontfix or 0) }}</td>
+          <td>{{ (h.vulnerable_nofix or 0) + (h.wontfix or 0) }}</td><td>{{ (h.patched or 0) + (h.upstream_patched or 0) }}</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+  </div>
+</details>
+{% endif %}
 
 {% if vendor %}
 <details class="card" open>
   <summary><b>Software vendor data</b> <span class="muted small">· affected versions of the product itself (applies to third-party packages and software installed by hand, not to distribution packages)</span></summary>
-  <table style="margin-top:10px">
+  <table style="margin-top:10px" class="paged" data-page-size="8">
     <thead><tr><th>Source</th><th>Vendor</th><th>Product</th><th>Affected versions</th></tr></thead>
     <tbody>{% for v in vendor %}<tr><td class="small">{{ v.via }}</td><td>{{ v.vendor }}</td><td><b>{{ v.product }}</b></td>
       <td class="mono small">{{ v.ranges|join(' · ') }}</td></tr>{% endfor %}</tbody>
   </table>
+  <div class="pager"></div>
 </details>
 {% endif %}
 

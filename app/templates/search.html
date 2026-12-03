@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Search packages / affected servers</h1>
+<div class="tabs big" style="margin-bottom:16px">
+  <a href="/search" class="active">Packages</a>
+  <a href="/software/unmanaged">Unmanaged software{% if unmanaged_apps() %}<span class="tab-count">{{ unmanaged_apps() }}</span>{% endif %}</a>
+</div>
 <div class="card">
 <form method="get" autocomplete="off" data-auto="search">
   <div class="search-form">

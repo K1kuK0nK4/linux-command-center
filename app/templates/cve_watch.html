@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>CVE lookup</h1>
+<div class="tabs big" style="margin-bottom:16px">
+  <a href="/cve">Lookup</a>
+  <a href="/cve/watch" class="active">Followed CVEs{% if watched %}<span class="tab-count">{{ watched|length }}</span>{% endif %}</a>
+</div>
+<p class="muted">Each followed CVE is checked again every day (with the online data switch on): the sources are asked again and
+  compared with the inventory, and the changes are recorded. To follow a CVE, look it up and press <b>Follow this CVE</b>.</p>
+
+<div class="table-wrap"><table>
+  <thead><tr><th class="sortable">CVE</th><th>Note</th><th class="sortable">Affected now</th><th class="sortable">No fix yet</th>
+    <th class="sortable">Patched</th><th class="sortable">Last check</th><th>Last change</th><th></th></tr></thead>
+  <tbody>{% for w in watched %}<tr>
+    <td><a href="/cve?id={{ w.cve }}"><b>{{ w.cve }}</b></a>{% if w.kev %} <span class="badge b-bad" title="Actively exploited (CISA KEV)">KEV</span>{% endif %}
+      <div class="muted small">since {{ w.added_at[:10] }}</div></td>
+    <td class="small">{{ w.note or '' }}</td>
+    <td data-sort="{{ w.affected_now if w.affected_now is not none else -1 }}">
+      {% if w.affected_now is none %}<span class="muted">—</span>
+      {% else %}<b class="{{ 'bad' if w.affected_now else 'ok' }}">{{ w.affected_now }}</b>
+        {% if w.affected_first is not none and w.affected_first != w.affected_now %}<span class="muted small">(was {{ w.affected_first }})</span>{% endif %}{% endif %}</td>
+    <td>{{ w.no_fix_now if w.no_fix_now is not none else '—' }}</td>
+    <td>{{ w.patched_now if w.patched_now is not none else '—' }}</td>
+    <td class="small">{{ w.checked_at or 'never' }}{% if w.last_error %} <span class="badge b-warn" title="{{ w.last_error }}">error</span>{% endif %}</td>
+    <td class="small">{% if w.last_event %}<span class="badge {{ 'b-ok' if w.last_event.kind in ('patched', 'fix_published') else 'b-bad' if w.last_event.kind == 'new_affected' else 'b-muted' }}">{{ event_labels[w.last_event.kind] }}</span>
+      {{ w.last_event.detail|truncate(90) }}{% endif %}</td>
+    <td><form method="post" action="/cve/watch/{{ w.cve }}/check"><button type="submit">Check now</button></form></td>
+  </tr>{% else %}<tr><td colspan="8" class="muted">No CVE is being followed yet.</td></tr>{% endfor %}</tbody>
+</table></div>
+
+{% if events %}
+<div class="card" style="margin-top:16px">
+  <h2 style="margin-top:0">Latest changes</h2>
+  <table class="paged" data-page-size="15">
+    <thead><tr><th>Date</th><th>CVE</th><th>What changed</th></tr></thead>
+    <tbody>{% for e in events %}<tr><td class="small" style="white-space:nowrap">{{ e.at }}</td>
+      <td><a href="/cve?id={{ e.cve }}">{{ e.cve }}</a></td>
+      <td><span class="badge {{ 'b-ok' if e.kind in ('patched', 'fix_published') else 'b-bad' if e.kind == 'new_affected' else 'b-warn' if e.kind == 'check_failed' else 'b-muted' }}">{{ event_labels[e.kind] }}</span>
+        <span class="small">{{ e.detail }}</span></td></tr>{% endfor %}</tbody>
+  </table>
+  <div class="pager"></div>
+</div>
+{% endif %}
+{% endblock %}

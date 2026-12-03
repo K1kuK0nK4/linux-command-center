@@ -208,6 +208,39 @@ CREATE TABLE IF NOT EXISTS online_data (
     fetched_at TEXT,
     PRIMARY KEY (source, key)
 );
+
+-- Executables that no package installed (running processes and programs under /opt, /usr/local...)
+CREATE TABLE IF NOT EXISTS unmanaged (
+    vm_id INTEGER NOT NULL REFERENCES vms(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    running INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (vm_id, path)
+);
+
+-- CVEs being followed: re-checked every day; their history shows how the exposure evolves
+CREATE TABLE IF NOT EXISTS cve_watch (
+    cve TEXT PRIMARY KEY,
+    note TEXT,
+    added_at TEXT NOT NULL,
+    checked_at TEXT,
+    last_error TEXT,
+    snapshot TEXT              -- JSON: last result per server/container/package (to detect changes)
+);
+CREATE TABLE IF NOT EXISTS cve_watch_history (
+    id INTEGER PRIMARY KEY,
+    cve TEXT NOT NULL REFERENCES cve_watch(cve) ON DELETE CASCADE,
+    checked_at TEXT NOT NULL,
+    counts TEXT                -- JSON {state: servers}
+);
+CREATE INDEX IF NOT EXISTS ix_watch_history ON cve_watch_history(cve, checked_at);
+CREATE TABLE IF NOT EXISTS cve_watch_events (
+    id INTEGER PRIMARY KEY,
+    cve TEXT NOT NULL REFERENCES cve_watch(cve) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL,        -- fix_published | patched | new_affected | first_check
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_watch_events ON cve_watch_events(cve, at);
 """
 
 _conn = None

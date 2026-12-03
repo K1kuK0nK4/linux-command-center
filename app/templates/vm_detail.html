@@ -116,6 +116,7 @@
   {% if vm.container_count is not none %}<a href="#" data-tab="containers">Containers ({{ containers|length }})</a>{% endif %}
   <a href="#" data-tab="ports">Ports ({{ ports|length }})</a>
   <a href="#" data-tab="services">Services ({{ services|length }})</a>
+  <a href="#" data-tab="unmanaged">Unmanaged software ({{ unmanaged|length }})</a>
   <a href="#" data-tab="changes">Changes ({{ changes|length }})</a>
   <a href="#" data-tab="history">Scan history</a>
 </div>
@@ -161,6 +162,20 @@
 </div>
 <div class="tab" id="tab-services">
   <div class="card"><div class="mono small" style="columns: 3 220px">{% for s in services %}{{ s.name }}<br>{% else %}<span class="muted">No data</span>{% endfor %}</div></div>
+</div>
+<div class="tab" id="tab-unmanaged">
+  <div class="hint" style="margin-bottom:8px">Programs that no package installed (installed by hand, from a tarball, bundled with an
+    application…): nobody patches them with <code>dnf</code>/<code>apt</code>. Found by reading the running processes and
+    <code>/opt</code>, <code>/usr/local</code>, <code>/srv</code>; nothing is run. Create a version detection to check them in the CVE lookup.</div>
+  <div class="table-wrap"><table class="paged" data-page-size="15">
+    <thead><tr><th>Program</th><th>Application</th><th>Running</th><th>Version detection</th></tr></thead>
+    <tbody>{% for u in unmanaged %}<tr>
+      <td class="mono small">{{ u.path }}</td><td class="mono small">{{ u.app }}</td>
+      <td>{% if u.running %}<span class="badge b-warn">running</span>{% endif %}</td>
+      <td>{% if u.probe %}<span class="muted small">detected by “{{ u.probe }}”</span>
+        {% else %}<a class="btn" href="/settings?new_name={{ u.exe|urlencode }}&new_bin={{ u.exe|urlencode }}&new_command={{ (u.exe ~ ' --version')|urlencode }}#probes">Create detection</a>{% endif %}</td>
+    </tr>{% else %}<tr><td colspan="4" class="muted">Nothing found (or the server has not been scanned since this check exists).</td></tr>{% endfor %}</tbody>
+  </table><div class="pager"></div></div>
 </div>
 <div class="tab" id="tab-changes">
   <div class="filters"><input data-filter="#chg-table" placeholder="Filter changes..."></div>

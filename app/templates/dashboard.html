@@ -3,6 +3,11 @@
 <div class="head">
   <h1>Dashboard</h1>
   <span id="scan-status" class="muted"></span>
+  <form method="get" action="/cve" class="filters" style="margin:0 0 0 auto;flex-wrap:nowrap" autocomplete="off">
+    <input name="id" placeholder="CVE-2024-6387" class="mono" style="width:170px" required
+           title="Look up a CVE: which servers are affected">
+    <button type="submit">Look up CVE</button>
+  </form>
   <button class="primary" onclick="startScan({all:true})" {{ 'disabled' if not total }}>Scan all</button>
 </div>
 
@@ -26,27 +31,31 @@
   <a class="kpi bad" href="/vms?sec=1-5&sec=6-20&sec=20%2B"><div class="n">{{ stats.sec or 0 }}</div><div class="l">With pending security updates</div></a>
   <a class="kpi warn" href="/vms?upd_age=90&upd_age=365&upd_age=old"><div class="n">{{ stats.stale_upd or 0 }}</div><div class="l">Not updated in 30+ days</div></a>
   <a class="kpi bad" href="/vms?eol=eol"><div class="n">{{ eol_count }}</div><div class="l">OS without security support{% if eol_soon %} <span class="muted">(+{{ eol_soon }} soon)</span>{% endif %}</div></a>
+  {% set open_cves = watched|selectattr('affected_now')|list %}
+  <a class="kpi {{ 'bad' if open_cves else 'ok' if watched else '' }}" href="/cve/watch" title="Followed CVEs that still have affected servers">
+    <div class="n">{{ open_cves|length }}</div>
+    <div class="l">Followed CVEs still affecting servers{% if watched %} <span class="muted">(of {{ watched|length }})</span>{% endif %}</div></a>
 </div>
 {% endif %}
 
 <div class="head" style="margin-bottom:10px">
-  <h2 style="margin:0;margin-right:auto">Charts <span class="muted small" style="font-weight:normal">· they refresh by themselves when the inventory changes</span></h2>
+  <h2 style="margin:0;margin-right:auto">Charts and panels <span class="muted small" style="font-weight:normal">· drag them by ⠿ to place them anywhere · they refresh by themselves when the inventory changes</span></h2>
   <button onclick="openEditor()">+ New chart</button>
 </div>
-<div class="charts viz-root" id="charts"></div>
+<div class="charts viz-root" id="charts" data-layout='{{ layout|tojson }}'></div>
 
 {% if total %}
-<div class="grid">
+{# Panels: charts.js places them in the same grid as the charts, in the saved order #}
+<div id="widget-pool" hidden>
   {% for w in widgets %}
-  <div class="card widget">
+  <div class="chart-card widget" data-key="w:{{ w }}">
     <div class="ch-head">
+      <span class="drag-handle" title="Drag to move">⠿</span>
       <h2>{{ widget_names[w] }}</h2>
-      <button title="Move left" onclick="moveWidget('{{ w }}', -1)" {{ 'disabled' if loop.first }}>←</button>
-      <button title="Move right" onclick="moveWidget('{{ w }}', 1)" {{ 'disabled' if loop.last }}>→</button>
     </div>
   {% if w == 'clients' %}
     <p class="hint" style="margin-top:0">Connect the organization's VPN and press <b>Scan</b> to scan only its servers.</p>
-    <table>
+    <table class="paged" data-page-fit>
       <thead><tr><th>Organization</th><th>Servers</th><th title="Last successful scan">Last OK scan</th><th></th></tr></thead>
       <tbody>{% for r in clients %}<tr>
         <td><a href="/vms?client={{ (r.c or '__none__')|urlencode }}">{{ r.c or '(no organization)' }}</a></td><td>{{ r.n }}{% if r.err %} <span class="badge b-bad" title="Servers with errors in the last scan">{{ r.err }} err.</span>{% endif %}</td>
@@ -54,39 +63,40 @@
         <td><button onclick='startScan({client: {{ r.c|tojson }}})' title="Scan this organization&#x27;s servers">Scan</button></td>
       </tr>{% endfor %}</tbody>
     </table>
+    <div class="pager"></div>
   {% elif w == 'stale' %}
-    <table>
+    <table class="paged" data-page-fit>
       <thead><tr><th>Server</th><th>Organization</th><th>Last update</th></tr></thead>
       <tbody>{% for r in stale %}
         <tr><td><a href="/vms/{{ r.id }}">{{ r.name }}</a></td><td>{{ r.client }}</td>
           <td class="{{ 'bad' if (r.last_pkg_update|days_since or 0) > 30 }}">{{ r.last_pkg_update }} <span class="muted small">({{ r.last_pkg_update|ago }})</span></td></tr>
       {% else %}<tr><td colspan="3" class="muted">No data yet</td></tr>{% endfor %}</tbody>
     </table>
+    <div class="pager"></div>
   {% elif w == 'errors' %}
-    <table class="paged" data-page-size="8">
+    <table class="paged" data-page-fit>
       <thead><tr><th>Server</th><th>Error</th></tr></thead>
       <tbody>{% for r in errors %}
         <tr><td><a href="/vms/{{ r.id }}">{{ r.name }}</a><div class="muted small">{{ r.host }}</div></td><td class="small bad">{{ r.last_scan_error }}</td></tr>
       {% else %}<tr><td colspan="2" class="muted">No server has an error in its last scan.</td></tr>{% endfor %}</tbody>
     </table>
     <div class="pager"></div>
+  {% elif w == 'watch' %}
+    <table class="paged" data-page-fit>
+      <thead><tr><th>CVE</th><th>Affected</th><th>Last change</th></tr></thead>
+      <tbody>{% for c in watched %}
+        <tr><td><a href="/cve?id={{ c.cve }}">{{ c.cve }}</a>{% if c.kev %} <span class="badge b-bad">KEV</span>{% endif %}</td>
+          <td>{% if c.affected_now is none %}<span class="muted">—</span>{% else %}<b class="{{ 'bad' if c.affected_now else 'ok' }}">{{ c.affected_now }}</b>
+            {% if c.affected_first is not none and c.affected_first != c.affected_now %}<span class="muted small">(was {{ c.affected_first }})</span>{% endif %}{% endif %}</td>
+          <td class="small">{% if c.last_event %}<span class="badge {{ 'b-ok' if c.last_event.kind in ('patched', 'fix_published') else 'b-bad' if c.last_event.kind == 'new_affected' else 'b-muted' }}">{{ event_labels[c.last_event.kind] }}</span>
+            <span class="muted">{{ c.last_event.at[:10] }}</span>{% endif %}</td></tr>
+      {% else %}<tr><td colspan="3" class="muted">No CVE followed yet: look one up in <a href="/cve">CVE lookup</a> and press "Follow this CVE".</td></tr>{% endfor %}</tbody>
+    </table>
+    <div class="pager"></div>
   {% endif %}
   </div>
   {% endfor %}
 </div>
-<script>
-  // Panel blocks: their order is saved in the settings
-  const WIDGETS = {{ widgets|tojson }};
-  async function saveWidgets(order) {
-    const r = await api("/api/dashboard/widgets", { order });
-    if (r.error) alert(t(r.error)); else location.reload();
-  }
-  function moveWidget(key, step) {
-    const order = [...WIDGETS], i = order.indexOf(key), j = i + step;
-    [order[i], order[j]] = [order[j], order[i]];
-    saveWidgets(order);
-  }
-</script>
 {% endif %}
 
 <dialog id="editor">

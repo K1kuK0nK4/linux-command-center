@@ -78,6 +78,20 @@ fi
 sec SNAP; has snap && snap list </dev/null 2>/dev/null
 sec PORTS; ss -tuln </dev/null 2>/dev/null || netstat -tuln </dev/null 2>/dev/null
 sec SERVICES; has systemctl && systemctl list-units --type=service --state=running --no-legend --no-pager --plain </dev/null 2>/dev/null
+# Software that no package installed (nothing is run: paths are read and the package manager is asked who owns
+# each file). R = a running process started from that file; F = installed under /opt, /usr/local... (one per
+# application folder). Processes of containers are left out: their paths do not exist on the host.
+sec UNMANAGED
+{ ps -eo args= </dev/null 2>/dev/null | awk '{print $1}' | grep '^/' | sort -u | head -n 150 | while read -r f; do
+    [ -f "$f" ] && [ -x "$f" ] && echo "R|$f"; done
+  $T find /opt /srv /usr/local/bin /usr/local/sbin -maxdepth 4 -type f -perm -u+x 2>/dev/null \
+    | grep -v -E '\.(so[.0-9]*|a|o|sh|py|pl|rb|js|jar|txt|conf|xml|json|html?|bat|cmd|ps1|exe|dll|md)$' \
+    | grep -v -E '/(LICENSE|LICENCE|NOTICE|README|CHANGELOG|COPYING)[^/]*$' \
+    | awk -F/ '{k=($2=="opt"||$2=="srv")?$2"/"$3:$0; if (!(k in s)) {s[k]=1; print "F|"$0}}' | head -n 80
+} | while IFS='|' read -r kind f; do
+  r=$(readlink -f "$f" 2>/dev/null || echo "$f")
+  [ -z "$(lcc_owner "$r")" ] && echo "$kind|$r"
+done | sort -u | head -n 150
 """
 # Every command runs with stdin closed (</dev/null): the script itself arrives through stdin
 # (/bin/sh -s), so a command that reads stdin (e.g. a dnf/yum plugin) would swallow the rest
@@ -316,6 +330,17 @@ def parse_container(out, probes=()):
             "os_family": family, "packages": packages, "sources": parse_sources(s), "vendors": parse_vendors(s)}
 
 
+def parse_unmanaged(lines):
+    """[(path, running)] of executables that no package installed (a path seen both as a running process and on
+    disk counts as running)."""
+    found = {}
+    for line in lines:
+        kind, sep, path = line.strip().partition("|")
+        if sep and path.startswith("/") and kind in ("R", "F"):
+            found[path] = found.get(path, False) or kind == "R"
+    return sorted(found.items())
+
+
 def parse_vendors(s):
     """{package: who built it} (rpm Vendor / dpkg Maintainer): tells distribution packages from third-party ones."""
     out = {}
@@ -433,6 +458,7 @@ def parse(out, probes=()):
 
     info["sources"] = parse_sources(s)
     info["vendors"] = parse_vendors(s)
+    info["unmanaged"] = parse_unmanaged(s.get("UNMANAGED", []))
 
     for line in s.get("SNAP", [])[1:]:
         parts = line.split()
@@ -535,6 +561,10 @@ def save(vm_id, started_at, info, packages, ports, services, containers=None, co
                         sources.get(r[4], {}).get(r[0]) if r[3] in ("rpm", "deb", "apk") else None,
                         m.get("path"), m.get("owner"))
                        for r, m in zip(rows, metas)])
+        if "unmanaged" in info:          # scans from older scripts do not touch what was found before
+            c.execute("DELETE FROM unmanaged WHERE vm_id=?", (vm_id,))
+            c.executemany("INSERT OR IGNORE INTO unmanaged(vm_id, path, running) VALUES(?,?,?)",
+                          [(vm_id, path, 1 if running else 0) for path, running in info["unmanaged"]])
         c.execute("DELETE FROM containers WHERE vm_id=?", (vm_id,))
         c.executemany("""INSERT INTO containers(vm_id, runtime, cid, name, image, state, status, ports, os_name,
                          os_version, os_family, pkg_count, error, os_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",

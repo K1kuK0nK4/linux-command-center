@@ -49,26 +49,73 @@ document.querySelectorAll("th.sortable").forEach((th) => {
   });
 });
 
-// Paginated tables: <table class="paged" data-page-size="8"> followed by <div class="pager">
-// Rows with data-out="1" are filtered out (table.repage() recomputes the pages after filtering).
-document.querySelectorAll("table.paged").forEach((table) => {
-  const size = parseInt(table.dataset.pageSize || "10", 10);
-  const pager = table.nextElementSibling;
-  if (!pager || !pager.classList.contains("pager")) return;
-  (table.repage = () => {
-    const all = [...table.tBodies[0].rows];
+// Pager "‹ Previous · 2 / 5 · Next ›" in the element `pager`; showPage(i) is called with the page to show.
+function pagerControls(pager, pages, showPage) {
+  let page = 0;
+  const go = (p) => {
+    page = Math.max(0, Math.min(pages - 1, p));
+    showPage(page);
+    pager.querySelector(".pg-n").textContent = `${page + 1} / ${pages}`;
+    pager.querySelector(".pg-prev").disabled = page === 0;
+    pager.querySelector(".pg-next").disabled = page === pages - 1;
+  };
+  if (pages <= 1) { pager.innerHTML = ""; showPage(0); return; }
+  pager.innerHTML = `<button type="button" class="pg-prev">‹ ${t("Previous")}</button><span class="pg-n"></span>` +
+                    `<button type="button" class="pg-next">${t("Next")} ›</button>`;
+  pager.querySelector(".pg-prev").onclick = () => go(page - 1);
+  pager.querySelector(".pg-next").onclick = () => go(page + 1);
+  go(0);
+}
+
+// Paginated tables and lists: <table class="paged" data-page-size="8"> (or <ul class="paged">) followed by
+// <div class="pager">. Rows with data-out="1" are filtered out (el.repage() recomputes the pages after filtering).
+// With data-page-fit instead of a size, each page holds as many rows as fit in its card (dashboard cards have a
+// fixed height): the pager only appears when they really do not fit.
+function paginate(el) {
+  const fit = "pageFit" in el.dataset;
+  const size = parseInt(el.dataset.pageSize || "10", 10);
+  const pager = el.nextElementSibling;
+  if (!el || !pager || !pager.classList.contains("pager")) return;
+  (el.repage = () => {
+    const all = el.tagName === "TABLE" ? [...el.tBodies[0].rows] : [...el.children];
     const rows = all.filter((r) => r.dataset.out !== "1");
     all.forEach((r) => { if (r.dataset.out === "1") r.hidden = true; });
-    const pages = Math.ceil(rows.length / size);
-    const show = (page) => {
-      rows.forEach((r, i) => { r.hidden = Math.floor(i / size) !== page; });
-      pager.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", i === page));
-    };
-    pager.innerHTML = pages > 1 ? Array.from({ length: pages }, (_, i) => `<button type="button">${i + 1}</button>`).join("") : "";
-    pager.querySelectorAll("button").forEach((b, i) => { b.onclick = () => show(i); });
-    show(0);
+    let pages = [];
+    if (fit) {
+      rows.forEach((r) => { r.hidden = false; });
+      pager.innerHTML = "";
+      // data-page-fit="window": the rows that fit on the screen; otherwise the ones that fit in its card
+      const card = el.closest("[data-key]") || el.parentElement;
+      const style = getComputedStyle(card);
+      const bottom = el.dataset.pageFit === "window" ? window.innerHeight - 16
+        : card.getBoundingClientRect().bottom - parseFloat(style.paddingBottom || 0);
+      const head = el.tHead ? el.tHead.getBoundingClientRect().height : 0;
+      const room = bottom - el.getBoundingClientRect().top - head;
+      const total = rows.reduce((s, r) => s + r.getBoundingClientRect().height, 0);
+      const avail = total <= room ? room : room - 52;          // leave room for the pager only when needed
+      let cur = [], used = 0;
+      rows.forEach((r) => {
+        const h = r.getBoundingClientRect().height;
+        if (cur.length && used + h > avail) { pages.push(cur); cur = []; used = 0; }
+        cur.push(r);
+        used += h;
+      });
+      if (cur.length) pages.push(cur);
+    } else {
+      for (let i = 0; i < rows.length; i += size) pages.push(rows.slice(i, i + size));
+    }
+    pagerControls(pager, pages.length, (page) => {
+      const shown = new Set(pages[page] || []);
+      rows.forEach((r) => { r.hidden = !shown.has(r); });
+    });
   })();
-});
+}
+document.querySelectorAll("table.paged, ul.paged").forEach((el) => { if (!("pageFit" in el.dataset)) paginate(el); });
+// Lists that fill the screen: paged once the page is laid out, and again when the window changes size
+const fitWindow = () => document.querySelectorAll('[data-page-fit="window"]').forEach(paginate);
+window.addEventListener("load", fitWindow);
+let fitWindowTimer;
+window.addEventListener("resize", () => { clearTimeout(fitWindowTimer); fitWindowTimer = setTimeout(fitWindow, 200); });
 
 // Filter forms that apply by themselves (<form data-auto>, no Filter button needed):
 // - multi-select dropdowns: when the dropdown closes (so several options can be ticked in a row);
