@@ -32,14 +32,20 @@ on the servers: it connects over SSH, reads, and disconnects.
 - **Find affected servers in seconds.** Search by package and version (`<`, `<=`, `=`, `>=`, `>`) with real `rpm`
   and `dpkg` version comparison (epochs, backported releases such as `-27.el9_4` or `ubuntu13.5`). Filter by
   organization, environment, tag or distribution, then run a command on the results or export them.
-- **Agentless, read-only inventory.** OS, kernel (running vs. installed), packages (dpkg / rpm / apk / snap),
-  listening ports, running services, uptime, pending and security updates, last package update, reboot required.
+- **Agentless, read-only inventory.** OS, kernel (running vs. installed), packages (dpkg / rpm / apk / pacman /
+  snap), listening ports, running services, uptime, pending and security updates, last package update, reboot
+  required.
+- **Many distributions.** RHEL, Rocky, AlmaLinux, CentOS, Oracle Linux, Ubuntu, Debian, SUSE (SLES, SLE Micro,
+  openSUSE Leap and Tumbleweed), Amazon Linux, Fedora, Alpine and Arch, plus their derivatives (Linux Mint,
+  Pop!_OS, Raspberry Pi OS, Manjaro…), which are recognised and checked with the data of the distribution they
+  are built on.
 - **Inside containers too.** Docker and Podman containers are listed and, when running, inventoried from the
   inside (Alpine, Debian, UBI…), so a vulnerable OpenSSL inside an image does not go unnoticed.
 - **Version detection beyond packages.** Configurable probes (`nginx -v`, `java -version`, `openssl version`…)
   catch software installed by hand, in `/opt` or from tarballs.
 - **CVE lookup.** Type a CVE ID and see which servers and containers are vulnerable, patched or not affected,
-  using the fixed version published by Red Hat, Ubuntu, Debian and Alpine (backports included). Third-party
+  using the fixed version published by Red Hat, Ubuntu, Debian, SUSE, Amazon Linux, Alpine and Arch (backports
+  included). Distributions without per-CVE data (Fedora…) are compared with the software vendor's versions. Third-party
   packages (nginx.org, Docker…) and software installed by hand, bundled in applications or compiled into
   container images (PHP, Node, Java, Tomcat, OpenSSL libraries…) are checked against the software vendor's own
   affected versions (CVE.org, NVD), with the path of each copy. Any program can be added as a probe with its
@@ -49,6 +55,13 @@ on the servers: it connects over SSH, reads, and disconnects.
   sent to those public sources.
 - **Followed CVEs.** Follow a CVE and it is checked again every day: you see how many servers are still
   affected, when a vendor publishes the missing fix and which servers got patched, also on the dashboard.
+- **Exploited vulnerabilities, found on their own.** The CISA KEV catalog is checked against the inventory in the
+  background, with the same rules as the CVE lookup: only the entries whose product is installed somewhere, new
+  ones first and the rest every week. The result follows every scan, exposed servers get the KEV tag, and each
+  CVE shows its CVSS and EPSS (FIRST.org) scores so you know what to patch first.
+- **Reports.** Templates for an executive summary, vulnerabilities, patch status, end of life or everything, for
+  any mix of organizations, environments and tags. You pick the sections and can add a title and an introduction.
+  Each one gives a clean page with charts, ready to print or save as PDF, and an Excel file with native charts.
 - **End-of-life detection.** Operating systems and applications without security support are flagged using
   the public endoflife.date data. Applications are detected from the scanned packages, and the app tells apart
   what the distribution keeps patching from third-party packages (Docker, MySQL Community, NodeSource, EPEL…).
@@ -73,7 +86,7 @@ This tool holds credentials to other people's servers, so it is built defensivel
 
 | | |
 |---|---|
-| **Runs on your machine only** | The web UI is bound to `127.0.0.1`. No cloud, no telemetry. Requests to the Internet only read public data: a daily download of the endoflife.date and CISA KEV catalogs (the same files for everyone) and, when you look up a CVE, the vendors' records for that CVE ID. Nothing from your inventory is sent. It can be turned off or sent through a proxy. |
+| **Runs on your machine only** | The web UI is bound to `127.0.0.1`. No cloud, no telemetry. Requests to the Internet only read public data: a daily download of the endoflife.date, CISA KEV and EPSS files (the same files for everyone) and the vendors' records for a CVE ID, when you look it up or when the app checks a KEV entry or a followed CVE. Nothing from your inventory is sent. It can be turned off or sent through a proxy. |
 | **Nothing installed on servers** | Scans are read-only commands over SSH. The exact script is shown in the app (*Inventory → What does it do?*). |
 | **Credentials are not stored by default** | The app asks for them when it connects and, only if you tick *Remember*, keeps them in memory until you lock it. SSH keys are supported. Saving them is an explicit choice per server: if you do, they are encrypted with AES-256-GCM (key derived from your master password with scrypt), never leave your machine and can only be revealed after re-entering the master password. |
 | **Step-up authentication** | Opening a terminal, running remote commands, changing files over SSH or revealing a password asks for the master password again (valid for 5 minutes). |
@@ -175,7 +188,8 @@ every system you add.
 - [x] **CVE search.** Type a CVE ID and get the fixed version per distribution (Red Hat Security Data, Ubuntu CVE
       Tracker, OSV.dev) and the list of affected servers, with no static data inside the app.
 - [x] **Actively exploited flag.** Highlight vulnerabilities listed in the CISA KEV catalog.
-- [ ] **Automatic KEV exposure.** Flag on its own every server exposed to an actively exploited vulnerability.
+- [x] **Automatic KEV exposure.** Flag on its own every server exposed to an actively exploited vulnerability.
+- [x] **EPSS.** Probability of exploitation of each CVE, to sort what to patch first.
 - [x] **End-of-life detection.** Operating systems and applications without security support (endoflife.date),
       with automatic tags.
 - [ ] **AI-assisted triage.** Summarise an advisory and suggest the searches and remediation commands.
@@ -183,7 +197,8 @@ every system you add.
       sync…) with a score per server.
 - [ ] **Access review.** Users with a shell, sudo rights and `authorized_keys` fingerprints.
 - [ ] **Change alerts.** New listening ports, users or services since the last scan.
-- [ ] **Reports.** Per-organization PDF/Excel reports: unpatched servers, EOL systems, hardening status.
+- [x] **Reports.** PDF/Excel reports with templates, charts and the servers and sections you choose.
+- [x] **More distributions.** SUSE, Amazon Linux, Fedora, Arch and derivatives, in the inventory and the CVE lookup.
 
 Ideas and feedback are welcome in [Issues](https://github.com/K1kuK0nK4/linux-command-center/issues).
 

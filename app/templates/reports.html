@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% from "_multi.html" import multi %}
+{% block content %}
+<h1>Reports</h1>
+<p class="muted">Choose a template on the left, the servers it covers and the sections to include. View opens a clean page to
+  print or save as PDF; Excel downloads the same data with one sheet per section and its charts.</p>
+
+<div class="report-layout">
+  <nav class="report-menu">
+    <div class="report-menu-title">Templates</div>
+    {% for key, t in templates_.items() %}
+    <a href="/reports?template={{ key }}" class="{{ 'active' if key == template }}"><b>{{ t.label }}</b><span>{{ t.desc }}</span></a>
+    {% endfor %}
+    <a href="#by-org" class="report-menu-org"><b>Quick report per organization</b><span>The complete report of one organization in one click.</span></a>
+  </nav>
+
+  <div>
+    <form class="card" method="get" action="/reports/view" target="_blank" id="report-form">
+      <input type="hidden" name="template" value="{{ template }}">
+      <h2 style="margin-top:0">{{ templates_[template].label }}</h2>
+      <p class="muted" style="margin-top:-6px">{{ templates_[template].desc }}</p>
+
+      <h3>Servers included</h3>
+      <div class="row">
+        <div><label>Organization</label>{{ multi("client", "All organizations", client_opts, params.client or []) }}</div>
+        <div><label>Environment</label>{{ multi("environment", "All environments", env_opts, params.environment or []) }}</div>
+        <div><label>Tags</label>{{ multi("tag", "Any tag", tag_opts, params.tag or []) }}</div>
+      </div>
+      <p class="hint">With several tags the server must have all of them. Nothing chosen = every server.</p>
+
+      <h3>Sections</h3>
+      <div class="report-sections">
+        {% for key, label in sections.items() %}
+        <label><input type="checkbox" name="sections" value="{{ key }}" {{ 'checked' if key in templates_[template].sections }}> {{ label }}</label>
+        {% endfor %}
+      </div>
+      {% if template == 'executive' %}<p class="hint">The executive summary lists only the 10 most urgent exploited vulnerabilities; the Excel file has them all.</p>{% endif %}
+
+      <h3>Texts (optional)</h3>
+      <label>Title</label><input name="title" style="width:100%" maxlength="150" placeholder="{{ templates_[template].label }}">
+      <label>Introduction</label><textarea name="intro" rows="3" maxlength="3000" placeholder="For example: scope, dates or the purpose of the report."></textarea>
+
+      <div class="actions" style="margin-top:14px; display:flex; gap:8px">
+        <button type="submit" class="primary">View / Save as PDF</button>
+        <button type="submit" formaction="/reports/export.xlsx" formtarget="_self">Excel</button>
+      </div>
+    </form>
+
+    <div class="card" id="by-org">
+      <h2 style="margin-top:0">Quick report per organization</h2>
+      <div class="table-wrap"><table class="paged" data-page-size="20" id="orgs">
+        <thead><tr><th class="sortable">Organization</th><th class="sortable">Servers</th>
+          <th class="sortable">Exposed to exploited vulnerabilities</th><th class="sortable">Last successful scan</th><th></th></tr></thead>
+        <tbody>{% for o in orgs %}<tr>
+          <td><a href="/vms?client={{ (o.client or none_value)|urlencode }}">{{ o.client or '(no organization)' }}</a></td>
+          <td>{{ o.servers }}</td>
+          <td data-sort="{{ o.exposed }}">{% if o.exposed %}<b class="bad">{{ o.exposed }}</b>{% else %}<span class="muted">0</span>{% endif %}</td>
+          <td class="small" data-sort="{{ o.last_ok or '' }}">{{ o.last_ok|ago if o.last_ok else 'never' }}</td>
+          <td style="white-space:nowrap"><a class="btn" href="/reports/view?client={{ (o.client or none_value)|urlencode }}" target="_blank" rel="noopener">View</a>
+            <a class="btn" href="/reports/export.xlsx?client={{ (o.client or none_value)|urlencode }}">Excel</a></td>
+        </tr>{% else %}<tr><td colspan="5" class="muted">No servers yet.</td></tr>{% endfor %}</tbody>
+      </table><div class="pager"></div></div>
+    </div>
+    <p class="hint">Reports use what the app already knows (last scans, end-of-life data, KEV checks and followed CVEs):
+      nothing is asked to the servers or to the internet when they are generated. Scan first for an up-to-date picture.</p>
+  </div>
+</div>
+{% endblock %}

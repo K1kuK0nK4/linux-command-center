@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="{{ get_lang() }}">
+<head>
+<meta charset="utf-8">
+<title>{{ r.title or _(r.template_label) }} · {{ r.scope }} · {{ r.generated_at[:10] }}</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<style>
+  /* Clean, print-oriented page (no menu): to read on screen, print or save as PDF */
+  :root { --ink: #1e293b; --muted: #64748b; --line: #e2e8f0; --bad: #c0362c; --warn: #b26b00; --ok: #18794e; }
+  * { box-sizing: border-box; }
+  body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); margin: 0; background: #f1f5f9;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page { max-width: 1100px; margin: 0 auto; background: #fff; padding: 32px 40px 48px; }
+  .toolbar { max-width: 1100px; margin: 0 auto; padding: 10px 0; display: flex; gap: 8px; justify-content: flex-end; }
+  .toolbar a, .toolbar button { font: inherit; padding: 6px 14px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff;
+    color: var(--ink); text-decoration: none; cursor: pointer; }
+  .toolbar .primary { background: #1e293b; color: #fff; border-color: #1e293b; }
+  h1 { font-size: 22px; margin: 0 0 2px; }
+  h2 { font-size: 16px; margin: 28px 0 8px; padding-bottom: 4px; border-bottom: 2px solid var(--ink); }
+  .sub { color: var(--muted); margin-bottom: 6px; }
+  .intro { margin: 14px 0 4px; white-space: pre-line; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 18px; }
+  .kpi { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi .n { font-size: 22px; font-weight: 700; }
+  .kpi .l { color: var(--muted); font-size: 12px; }
+  .kpi.bad .n { color: var(--bad); } .kpi.warn .n { color: var(--warn); } .kpi.ok .n { color: var(--ok); }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr { break-inside: avoid; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); } .small { font-size: 12px; } .bad { color: var(--bad); } .ok { color: var(--ok); }
+  .badge { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .b-bad { color: var(--bad); border-color: var(--bad); } .b-warn { color: var(--warn); border-color: var(--warn); }
+  .b-ok { color: var(--ok); border-color: var(--ok); } .b-muted { color: var(--muted); border-color: var(--line); }
+  .empty { color: var(--ok); }
+  .note { color: var(--muted); font-size: 12px; margin-top: 28px; border-top: 1px solid var(--line); padding-top: 8px; }
+  /* Charts */
+  .charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .chart { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; break-inside: avoid; }
+  .chart h3 { font-size: 13px; margin: 0 0 10px; }
+  .donut { display: flex; gap: 16px; align-items: center; }
+  .donut svg { flex: 0 0 140px; }
+  .donut path { stroke: #fff; stroke-width: 2; }
+  .donut .total { font-size: 22px; font-weight: 700; fill: var(--ink); }
+  .donut .unit { font-size: 10px; fill: var(--muted); }
+  .legend { list-style: none; margin: 0; padding: 0; flex: 1; }
+  .legend li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+  .legend .sw { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 10px; }
+  .legend .v { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .legend .p { color: var(--muted); width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+  .bars { display: grid; grid-template-columns: minmax(90px, max-content) 1fr 34px; gap: 5px 10px; align-items: center; }
+  .bars .l { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+  .bars .track { height: 14px; }
+  .bars .bar { display: block; height: 14px; border-radius: 0 4px 4px 0; min-width: 2px; }
+  .bars .v { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+  .chart .foot { color: var(--muted); font-size: 11px; margin-top: 8px; }
+  @media print {
+    body { background: #fff; } .toolbar { display: none; } .page { padding: 0; max-width: none; }
+    h2 { break-after: avoid; } a { color: inherit; text-decoration: none; }
+    @page { margin: 14mm 12mm; }
+  }
+  @media (max-width: 760px) { .charts, .kpis { grid-template-columns: 1fr 1fr; } .page { padding: 20px; } }
+</style>
+</head>
+<body>
+{% from "_kev.html" import epss_badge, cvss_badge %}
+{% set parts = r.sections %}
+<div class="toolbar">
+  <a href="/reports?template={{ r.template }}">← Reports</a>
+  <a href="/reports/export.xlsx?{{ query }}">Excel</a>
+  <button class="primary" onclick="window.print()">Print / Save as PDF</button>
+</div>
+<div class="page">
+  <h1>{{ r.title or r.template_label }}</h1>
+  <div class="sub">{{ r.scope }}</div>
+  <div class="sub">Generated {{ r.generated_at }} · {{ r.summary.servers }} servers · Linux Command Center</div>
+  {% if r.intro %}<p class="intro">{{ r.intro }}</p>{% endif %}
+
+  {% set s = r.summary %}
+  {% if 'kpis' in parts %}
+  <div class="kpis">
+    {% if r.template in ('executive', 'vulnerabilities', 'full') %}
+    <div class="kpi {{ 'bad' if s.kev_servers else 'ok' }}"><div class="n">{{ s.kev_servers }}</div><div class="l">Servers exposed to exploited vulnerabilities ({{ s.kev_cves }} CVE)</div></div>
+    {% endif %}
+    {% if r.template == 'vulnerabilities' %}
+    <div class="kpi {{ 'bad' if s.kev_critical else 'ok' }}"><div class="n">{{ s.kev_critical }}</div><div class="l">Exploited vulnerabilities with critical CVSS (9 or more)</div></div>
+    <div class="kpi {{ 'warn' if s.followed else 'ok' }}"><div class="n">{{ s.followed }}</div><div class="l">Followed CVEs that affect it</div></div>
+    {% endif %}
+    {% if r.template in ('executive', 'eol', 'full') %}
+    <div class="kpi {{ 'bad' if s.os_eol else 'warn' if s.os_soon else 'ok' }}"><div class="n">{{ s.os_eol }}</div><div class="l">OS without security support{% if s.os_soon %} (+{{ s.os_soon }} soon){% endif %}</div></div>
+    <div class="kpi {{ 'bad' if s.apps_eol else 'ok' }}"><div class="n">{{ s.apps_eol }}</div><div class="l">Servers with third-party applications past end of life</div></div>
+    {% endif %}
+    {% if r.template in ('executive', 'patching', 'full') %}
+    <div class="kpi {{ 'bad' if s.security else 'ok' }}"><div class="n">{{ s.security }}</div><div class="l">With pending security updates</div></div>
+    <div class="kpi {{ 'warn' if s.stale_update else 'ok' }}"><div class="n">{{ s.stale_update }}</div><div class="l">Not updated in 30+ days</div></div>
+    {% endif %}
+    {% if r.template in ('patching', 'full') %}
+    <div class="kpi {{ 'warn' if s.reboot else '' }}"><div class="n">{{ s.reboot }}</div><div class="l">Reboot required</div></div>
+    {% endif %}
+    {% if r.template == 'patching' %}
+    <div class="kpi {{ 'bad' if s.security_total else 'ok' }}"><div class="n">{{ s.security_total }}</div><div class="l">Pending security updates (total)</div></div>
+    {% endif %}
+    <div class="kpi"><div class="n">{{ s.scan_ok }}<span class="muted" style="font-size:13px"> / {{ s.servers }}</span></div><div class="l">Successful scan in the last 7 days</div></div>
+    <div class="kpi {{ 'bad' if s.scan_error or s.never else '' }}"><div class="n">{{ s.scan_error + s.never }}</div><div class="l">Scan failed or never scanned</div></div>
+  </div>
+  {% endif %}
+
+  {% if 'charts' in parts and r.charts %}
+  <h2>Charts</h2>
+  <div class="charts">
+    {% for c in r.charts %}
+    <div class="chart">
+      <h3>{{ c.title }}</h3>
+      {% if c.kind == 'donut' %}
+      <div class="donut">
+        <svg viewBox="0 0 140 140" width="140" height="140" role="img" aria-label="{{ c.title }}">
+          {% if not c.total %}<circle cx="70" cy="70" r="49" fill="none" stroke="#e2e8f0" stroke-width="22"/>{% endif %}
+          {% for it in c['items'] if it.path %}<path d="{{ it.path }}" fill="{{ it.color }}"><title>{{ _(it.label) }}: {{ it.value }} ({{ it.share }}%)</title></path>{% endfor %}
+          <text x="70" y="72" text-anchor="middle" class="total">{{ c.total }}</text>
+          <text x="70" y="88" text-anchor="middle" class="unit">{{ c.unit }}</text>
+        </svg>
+        <ul class="legend">{% for it in c['items'] %}
+          <li><span class="sw" style="background:{{ it.color }}"></span><span>{{ it.label }}</span><span class="v">{{ it.value }}</span><span class="p">{{ it.share }}%</span></li>{% endfor %}
+        </ul>
+      </div>
+      {% else %}
+      <div class="bars">{% for it in c['items'] %}
+        <span class="l" title="{{ it.label }}">{{ it.label }}</span>
+        <span class="track">{% if it.value %}<span class="bar" style="width:{{ it.pct }}%;background:{{ it.color }}" title="{{ _(it.label) }}: {{ it.value }}"></span>{% endif %}</span>
+        <span class="v">{{ it.value }}</span>{% endfor %}
+      </div>
+      <div class="foot">{{ c.total }} {{ c.unit }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if 'kev' in parts %}
+  <h2>Actively exploited vulnerabilities (CISA KEV)</h2>
+  {% if r.kev %}
+  {% if r.kev_shown|length < r.kev|length %}<p class="muted small">The {{ r.kev_shown|length }} most urgent of {{ r.kev|length }}. The Excel file has them all.</p>{% endif %}
+  <table>
+    <thead><tr><th>CVE</th><th>In KEV since</th><th>CVSS</th><th>EPSS</th><th>Ransomware</th><th>Affected</th></tr></thead>
+    <tbody>{% for k in r.kev_shown %}<tr>
+      <td><b>{{ k.cve }}</b><div class="small muted">{{ k.info.vulnerabilityName or '' }}</div></td>
+      <td class="small">{{ k.info.dateAdded or '—' }}</td><td>{{ cvss_badge(k.cvss) }}</td><td>{{ epss_badge(k.epss) }}</td>
+      <td>{% if (k.info.knownRansomwareCampaignUse or '')|lower == 'known' %}<span class="badge b-bad">Known</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="small">{% for x in k.rows %}<div>{{ x.server }}{% if x.container %} <span class="muted">({{ x.container }})</span>{% endif %}:
+        <span class="mono">{{ x.package }} {{ x.installed or '' }}</span>{% if x.fixed %} → <span class="mono ok">{{ x.fixed }}</span>{% else %} <span class="badge b-warn">{{ state_labels[x.state] }}</span>{% endif %}</div>{% endfor %}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="empty">None of the exploited vulnerabilities checked affects these servers.</p>{% endif %}
+  {% endif %}
+
+  {% if 'followed' in parts %}
+  <h2>Followed CVEs that affect it</h2>
+  {% if r.followed %}
+  <table>
+    <thead><tr><th>CVE</th><th>CVSS</th><th>EPSS</th><th>Servers</th><th>Affected</th><th>Last check</th></tr></thead>
+    <tbody>{% for f in r.followed %}<tr>
+      <td><b>{{ f.cve }}</b>{% if f.kev %} <span class="badge b-bad">KEV</span>{% endif %}{% if f.note %}<div class="small muted">{{ f.note }}</div>{% endif %}</td>
+      <td>{{ cvss_badge(f.cvss) }}</td><td>{{ epss_badge(f.epss) }}</td><td>{{ f.servers }}</td>
+      <td class="small">{% for x in f.rows %}<div>{{ x.server }}{% if x.container %} <span class="muted">({{ x.container }})</span>{% endif %}:
+        <span class="mono">{{ x.package }}</span>{% if x.fixed %} → <span class="mono ok">{{ x.fixed }}</span>{% endif %}
+        <span class="badge b-warn">{{ state_labels.get(x.state, x.state) }}</span></div>{% endfor %}</td>
+      <td class="small">{{ f.checked_at or '—' }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="empty">No followed CVE affects these servers.</p>{% endif %}
+  {% endif %}
+
+  {% if 'patch' in parts %}
+  <h2>Patch status</h2>
+  {% if r.patch %}
+  <p class="muted small">Servers with pending security updates, not updated in 30+ days or waiting for a reboot.</p>
+  <table>
+    <thead><tr><th>Server</th><th>Operating system</th><th>Last package update</th><th class="num">Days</th><th class="num">Pending updates</th><th class="num">Security updates</th><th>Reboot</th></tr></thead>
+    <tbody>{% for v in r.patch %}<tr>
+      <td style="white-space:nowrap"><b>{{ v.name }}</b>{% if v.client %}<div class="muted small">{{ v.client }}</div>{% endif %}</td>
+      <td>{{ v.os_name or '—' }} {{ v.os_version or '' }}</td>
+      <td class="small {{ 'bad' if v.stale_update }}">{{ v.last_pkg_update or '—' }}</td>
+      <td class="num">{{ v.update_days|int if v.update_days is not none else '—' }}</td>
+      <td class="num">{{ v.pending_updates if v.pending_updates is not none else '—' }}</td>
+      <td class="num">{% if v.pending_security %}<b class="bad">{{ v.pending_security }}</b>{% elif v.pending_security == 0 %}0{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td>{% if v.reboot_required == 1 %}<span class="badge b-warn">Required</span>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="empty">Every server is up to date, with no security updates or reboots pending.</p>{% endif %}
+  {% endif %}
+
+  {% if 'support' in parts %}
+  <h2>Support status</h2>
+  {% if r.support or r.apps %}
+  <table>
+    <thead><tr><th>Server</th><th>Component</th><th>Version</th><th>End of security support</th><th>Status</th></tr></thead>
+    <tbody>{% for v in r.support %}<tr><td>{{ v.name }}</td><td>{{ v.os_name }} <span class="muted small">operating system</span></td>
+        <td>{{ v.os_version or '' }}</td><td>{{ v.support.eol or ('already ended' if v.support.state == 'eol' else '—') }}</td>
+        <td><span class="badge {{ 'b-bad' if v.support.state == 'eol' else 'b-warn' }}">{{ 'End of life' if v.support.state == 'eol' else 'Ends soon' }}</span></td></tr>{% endfor %}
+      {% for a in r.apps %}<tr><td>{{ a.server }}</td><td>{{ a.product }} <span class="muted small mono">{{ a.package }}</span> <span class="muted small">third party</span></td>
+        <td class="mono">{{ a.version or '' }}</td><td>{{ a.eol or ('already ended' if a.state == 'eol' else '—') }}</td>
+        <td><span class="badge {{ 'b-bad' if a.state == 'eol' else 'b-warn' }}">{{ 'End of life' if a.state == 'eol' else 'Ends soon' }}</span></td></tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="empty">Every operating system and third-party application has security support.</p>{% endif %}
+  {% endif %}
+
+  {% if 'problems' in parts and r.problems %}
+  <h2>Servers that could not be checked</h2>
+  <table>
+    <thead><tr><th>Server</th><th>IP/hostname</th><th>Last successful scan</th><th>Error</th></tr></thead>
+    <tbody>{% for v in r.problems %}<tr><td>{{ v.name }}</td><td class="mono">{{ v.host }}</td><td class="small">{{ v.last_ok_at or 'never' }}</td>
+      <td class="small bad">{{ (v.last_scan_error or '')|truncate(160) }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+
+  {% if 'orgs' in parts and r.orgs|length > 1 %}
+  <h2>By organization</h2>
+  <table>
+    <thead><tr><th>Organization</th><th class="num">Servers</th><th class="num">Exposed to exploited vulnerabilities</th><th class="num">OS without security support</th>
+      <th class="num">With pending security updates</th><th class="num">Not updated in 30+ days</th><th class="num">Reboot required</th></tr></thead>
+    <tbody>{% for o in r.orgs %}<tr>
+      <td><b>{{ o.client or '(no organization)' }}</b></td><td class="num">{{ o.servers }}</td>
+      <td class="num {{ 'bad' if o.exposed }}">{{ o.exposed }}</td><td class="num {{ 'bad' if o.os_eol }}">{{ o.os_eol }}</td>
+      <td class="num {{ 'bad' if o.security }}">{{ o.security }}</td><td class="num">{{ o.stale_update }}</td><td class="num">{{ o.reboot }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+
+  {% if 'servers' in parts %}
+  <h2>Servers</h2>
+  <table>
+    <thead><tr><th>Server</th><th>Environment</th><th>Operating system</th><th>Last successful scan</th><th>Last package update</th><th>Security updates</th><th>Reboot</th></tr></thead>
+    <tbody>{% for v in r.servers %}<tr>
+      <td style="white-space:nowrap"><b>{{ v.name }}</b><div class="mono muted">{{ v.host }}</div></td><td>{{ v.environment or '—' }}</td>
+      <td>{{ v.os_name or '—' }} {{ v.os_version or '' }}{% if v.support.state == 'eol' %} <span class="badge b-bad">End of life</span>{% endif %}
+        {% if v.kernel %}<div class="mono muted">{{ v.kernel }}</div>{% endif %}</td>
+      <td class="small {{ 'bad' if v.stale_scan }}">{{ v.last_ok_at or 'never' }}</td>
+      <td class="small {{ 'bad' if v.stale_update }}">{{ v.last_pkg_update or '—' }}</td>
+      <td>{% if v.pending_security %}<b class="bad">{{ v.pending_security }}</b>{% elif v.pending_security == 0 %}<span class="ok">0</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td>{% if v.reboot_required == 1 %}<span class="badge b-warn">Required</span>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+
+  <p class="note">Data from the last scan of each server (agentless, over SSH), the vendors' security data (Red Hat, Ubuntu,
+    Debian, SUSE, Amazon Linux, Alpine, Arch, CVE.org, NVD), the CISA catalog of actively exploited vulnerabilities, EPSS from FIRST.org{% if epss_date %}
+    ({{ epss_date }}){% endif %} and end-of-life dates from endoflife.date. The comparison is by versions: conditions such as
+    "only if a module is enabled" are not checked.</p>
+</div>
+</body>
+</html>

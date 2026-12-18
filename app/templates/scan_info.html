@@ -14,18 +14,20 @@
       <tr><td>Hostname, kernel, architecture</td><td class="mono small">hostname · uname -r · uname -m</td><td>Server page; the kernel also as the package <code>kernel-running</code></td></tr>
       <tr><td>Uptime</td><td class="mono small">cat /proc/uptime</td><td>Server page</td></tr>
       <tr><td>Installed packages (Debian/Ubuntu)</td><td class="mono small">dpkg-query -W</td><td>Server page → Packages, Search / Affected</td></tr>
-      <tr><td>Installed packages (RHEL)</td><td class="mono small">rpm -qa</td><td>Server page → Packages, Search / Affected</td></tr>
+      <tr><td>Installed packages (RHEL, SUSE, Amazon Linux, Fedora)</td><td class="mono small">rpm -qa</td><td>Server page → Packages, Search / Affected</td></tr>
+      <tr><td>Installed packages (Alpine)</td><td class="mono small">apk info -v · reads /lib/apk/db/installed</td><td>Server page → Packages, Search / Affected</td></tr>
+      <tr><td>Installed packages (Arch Linux, Manjaro…)</td><td class="mono small">reads /var/lib/pacman/local/*/desc</td><td>Server page → Packages, Search / Affected</td></tr>
       <tr><td>Snap packages</td><td class="mono small">snap list</td><td>Server page → Packages</td></tr>
       <tr><td>Last update (Debian/Ubuntu)</td><td class="mono small">reads /var/log/apt/history.log</td><td>Server page, Dashboard</td></tr>
-      <tr><td>Last update (RHEL)</td><td class="mono small">most recent install date in rpm</td><td>Server page, Dashboard</td></tr>
-      <tr><td>Pending updates</td><td class="mono small">apt list --upgradable · dnf -C check-update</td><td>Inventory, server page (according to the local cache; <code>-C</code> = no download)</td></tr>
-      <tr><td>Security updates</td><td class="mono small">dnf -C updateinfo list --security</td><td>Inventory, Dashboard</td></tr>
-      <tr><td>Reboot needed?</td><td class="mono small">/var/run/reboot-required exists · installed vs running kernel</td><td>Inventory, Dashboard</td></tr>
+      <tr><td>Last update (rpm and pacman)</td><td class="mono small">most recent install date of a package</td><td>Server page, Dashboard</td></tr>
+      <tr><td>Pending updates</td><td class="mono small">apt list --upgradable · dnf -C check-update · zypper --no-refresh list-updates · apk version -l &#39;&lt;&#39;</td><td>Inventory, server page (according to the local cache: nothing is downloaded)</td></tr>
+      <tr><td>Security updates</td><td class="mono small">dnf -C updateinfo list --security · zypper --no-refresh list-patches --category security</td><td>Inventory, Dashboard</td></tr>
+      <tr><td>Reboot needed?</td><td class="mono small">/var/run/reboot-required or /run/reboot-needed exists · installed vs running kernel</td><td>Inventory, Dashboard</td></tr>
       <tr><td>Listening ports</td><td class="mono small">ss -tuln (o netstat -tuln)</td><td>Server page → Ports</td></tr>
       <tr><td>Running services</td><td class="mono small">systemctl list-units --type=service --state=running</td><td>Server page → Services</td></tr>
       <tr><td>Software outside packages (version detection)</td><td class="mono small">nginx -v · java -version · openssl version…</td><td>Server page → Packages (source "detection"); editable in Settings</td></tr>
       <tr><td>Docker / Podman containers</td><td class="mono small">docker ps -a · podman ps -a</td><td>Server page → Containers, Inventory</td></tr>
-      <tr><td>OS and packages of each running container</td><td class="mono small">docker exec &lt;id&gt; sh -c '…' (same kind of reads: os-release, dpkg/rpm/apk, version detection)</td><td>Server page → Packages ("Where"), Search / Affected</td></tr>
+      <tr><td>OS and packages of each running container</td><td class="mono small">docker exec &lt;id&gt; sh -c '…' (same kind of reads: os-release, dpkg/rpm/apk/pacman, version detection)</td><td>Server page → Packages ("Where"), Search / Affected</td></tr>
     </tbody>
   </table>
   <p class="hint">Also, the first time it saves the server's <b>SSH fingerprint</b> . If it changes, it will not connect again until you confirm it. By comparing with the previous scan it works out the <b>package changes</b>: installed, updated and removed.</p>

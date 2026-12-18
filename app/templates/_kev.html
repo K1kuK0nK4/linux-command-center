@@ -1,0 +1,36 @@
+{# Shared pieces for the actively exploited vulnerabilities (CISA KEV) and EPSS #}
+
+{% macro epss_badge(e) -%}
+  {% if e %}<span class="badge {{ 'b-bad' if e.score >= 0.1 else 'b-warn' if e.score >= 0.01 else 'b-muted' }}"
+    title="EPSS: probability of exploitation in the next 30 days. Higher than {{ '%.0f'|format(e.percentile * 100) }}% of all CVEs">{{ '%.1f'|format(e.score * 100) }}%</span>
+  {%- else %}<span class="muted" title="No EPSS score (not downloaded yet, or the CVE is too recent)">—</span>{% endif %}
+{%- endmacro %}
+
+{% macro cvss_badge(score) -%}
+  {% if score is not none %}<span class="badge {{ 'b-bad' if score >= 7 else 'b-warn' if score >= 4 else 'b-muted' }}"
+    title="{{ 'CVSS: critical' if score >= 9 else 'CVSS: high' if score >= 7 else 'CVSS: medium' if score >= 4 else 'CVSS: low' }}">{{ '%.1f'|format(score) }}</span>
+  {%- else %}<span class="muted" title="No CVSS score in the data of the sources">—</span>{% endif %}
+{%- endmacro %}
+
+{% macro state_badge(state, labels) -%}
+  <span class="badge st {{ 'b-bad' if state in ('vulnerable', 'vulnerable_nofix') else 'b-warn' }}">{{ labels[state] }}</span>
+{%- endmacro %}
+
+{# items: kev.exposure(); show_server: False on a server's own page; size: rows per page (0 = all, for printing) #}
+{% macro kev_table(items, labels, show_server=True, size=15, table_id='kev-table') -%}
+<table id="{{ table_id }}" {% if size %}class="paged" data-page-size="{{ size }}"{% endif %}>
+  <thead><tr><th class="sortable">CVE</th><th class="sortable">In KEV since</th><th class="sortable" title="Severity (CVSS base score, 0-10)">CVSS</th><th class="sortable" title="Probability of exploitation in the next 30 days (FIRST.org)">EPSS</th>
+    <th>Ransomware</th>{% if show_server %}<th class="sortable">Servers</th>{% endif %}<th>Affected</th></tr></thead>
+  <tbody>{% for k in items %}<tr>
+    <td><a href="/cve?id={{ k.cve }}"><b>{{ k.cve }}</b></a><div class="small muted">{{ k.info.vulnerabilityName or '' }}</div></td>
+    <td class="small" style="white-space:nowrap">{{ k.info.dateAdded or '—' }}</td>
+    <td data-sort="{{ k.cvss if k.cvss is not none else -1 }}">{{ cvss_badge(k.cvss) }}</td>
+    <td data-sort="{{ k.epss.score if k.epss else -1 }}">{{ epss_badge(k.epss) }}</td>
+    <td>{% if (k.info.knownRansomwareCampaignUse or '')|lower == 'known' %}<span class="badge b-bad">Known</span>{% else %}<span class="muted small">—</span>{% endif %}</td>
+    {% if show_server %}<td data-sort="{{ k.servers }}"><b>{{ k.servers }}</b>{% if k.nofix %} <span class="badge b-warn" title="No server has a fixed version available yet">no fix yet</span>{% endif %}</td>{% endif %}
+    <td class="small">{% for r in k.rows %}<div>{% if show_server %}<a href="/vms/{{ r.vm_id }}">{{ r.server }}</a> {% endif %}{% if r.container %}<span class="badge b-muted">{{ r.container }}</span> {% endif %}
+      <span class="mono">{{ r.package }} {{ r.installed or '' }}</span>{% if r.fixed %} → <span class="mono ok">{{ r.fixed }}</span>{% endif %}
+      {{ state_badge(r.state, labels) }}</div>{% endfor %}</td>
+  </tr>{% endfor %}</tbody>
+</table>{% if size %}<div class="pager"></div>{% endif %}
+{%- endmacro %}

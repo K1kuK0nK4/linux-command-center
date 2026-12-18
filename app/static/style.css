@@ -265,3 +265,17 @@ details.res .body { padding: 0 12px 10px; }
   nav.side form { margin: 0; }
   main { padding: 16px; }
 }
+
+/* Reports: templates menu on the left of the builder */
+.report-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
+.report-menu { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 0; position: sticky; top: 12px; }
+.report-menu-title { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 6px 14px; }
+.report-menu a { display: block; padding: 8px 14px; border-left: 3px solid transparent; color: var(--text); }
+.report-menu a span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.report-menu a:hover { background: rgba(127,127,127,.08); text-decoration: none; }
+.report-menu a.active { border-left-color: var(--accent); background: rgba(127,127,127,.12); }
+.report-menu .report-menu-org { border-top: 1px solid var(--border); margin-top: 6px; }
+.report-sections { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 12px; }
+.report-sections label { font-weight: normal; margin: 4px 0; }
+#report-form h3 { font-size: 14px; margin: 18px 0 4px; }
+@media (max-width: 900px) { .report-layout { grid-template-columns: 1fr; } .report-menu { position: static; } }

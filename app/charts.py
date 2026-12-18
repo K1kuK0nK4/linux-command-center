@@ -28,8 +28,8 @@ DIMENSIONS = {
 KINDS = {"pie": "Pie", "doughnut": "Donut", "bar": "Bars"}
 FILTERS = ("client", "environment", "tag", "os_family", "os_name")
 
-# The family is detected from the server's package manager (dpkg, rpm or apk)
-FAMILY = {"deb": "Debian/Ubuntu", "rpm": "Red Hat/Rocky/Alma/SUSE", "apk": "Alpine",
+# The family is detected from the server's package manager (dpkg, rpm, apk or pacman)
+FAMILY = {"deb": "Debian/Ubuntu", "rpm": "Red Hat/SUSE/Amazon/Fedora", "apk": "Alpine", "pacman": "Arch",
           "": "(no data)", None: "(no data)"}
 STATUS = {"ok": "Scan OK", "error": "Scan failed", "never": "Never scanned"}
 NONE = "(no data)"  # servers never scanned, or whose scans have always failed

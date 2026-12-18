@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 
-from . import (backup, charts, collector, cve, db, eol, files, i18n, jobs, safety, ssh, syslog, terminal,
+from . import (backup, charts, collector, cve, db, eol, files, i18n, jobs, kev, report, safety, ssh, syslog, terminal,
                transfer, versions, watch)
 from .vault import derive as derive_key
 from .vault import vault
@@ -107,6 +107,7 @@ AUDIT_ACTIONS = {
     "cve_consulta": "CVE lookup",
     "cve_seguimiento": "Followed CVE",
     "software_ignorado": "Unmanaged software reviewed",
+    "informe": "Organization report",
     "comando_masivo": "Remote execution", "comando_peligroso_confirmado": "Dangerous command confirmed",
     "ejecucion_cancelada": "Run cancelled", "ficheros_root": "Files as root",
     "comando_guardado": "Command saved", "comando_eliminado": "Command deleted",
@@ -135,6 +136,8 @@ templates.env.globals["unmanaged_apps"] = lambda: len({unmanaged_app(r["path"]) 
 # Number of followed CVEs, shown next to its menu entry (a single cheap count)
 templates.env.globals["watch_count"] = lambda: db.q1("SELECT COUNT(*) n FROM cve_watch")["n"] if vault.initialized else 0
 templates.env.globals["auth_need"] = lambda vm: ssh.needs(vm)
+# Number of actively exploited vulnerabilities (KEV) affecting the inventory, next to its tab
+templates.env.globals["kev_count"] = lambda: db.q1("SELECT COUNT(DISTINCT cve) n FROM kev_hits")["n"] if vault.initialized else 0
 # Changing this number forces users to accept the legal notice again
 DISCLAIMER_VERSION = "1"
 
@@ -555,7 +558,8 @@ async def dashboard(request: Request):
                   dimensions=charts.DIMENSIONS, kinds=charts.KINDS, tags=all_tags(),
                   all_clients=distinct("client"), envs=distinct("environment"),
                   widgets=dashboard_widgets(), widget_names=WIDGETS, ranking_size=charts.RANKING_SIZE,
-                  watched=watch.overview(), event_labels=watch.EVENT_LABELS, layout=dashboard_layout())
+                  watched=watch.overview(), event_labels=watch.EVENT_LABELS, layout=dashboard_layout(),
+                  kev_items=kev.exposure(), kev_exposed=kev.exposed_servers(), kev_st=kev.status(), kev_tag_id=kev_tag_id())
 
 
 def dashboard_layout():
@@ -580,7 +584,7 @@ async def dashboard_layout_save(request: Request):
 
 # Fixed dashboard blocks (below the charts): they can be removed, moved and added back
 WIDGETS = {"clients": "By organization", "stale": "Longest without updates", "errors": "Errors in the last scan",
-           "watch": "Followed CVEs"}
+           "watch": "Followed CVEs", "kev": "Exploited vulnerabilities (KEV)"}
 
 
 def dashboard_widgets():
@@ -1035,6 +1039,7 @@ async def vm_detail(request: Request, vm_id: int):
                   unmanaged=[u for u in um if not u["ignored"]],
                   unmanaged_ignored=sum(1 for u in um if u["ignored"]),
                   changes_total=db.q1("SELECT COUNT(*) n FROM package_changes WHERE vm_id=?", (vm_id,))["n"],
+                  kev_items=kev.exposure(vm_id=vm_id), state_labels=cve.STATE_LABELS,
                   eol_os=eol.os_status(vm), eol_apps=eol.app_status(vm_id, vm["os_id"]), eol_ready=eol.last_update() is not None,
                   packages=db.q("SELECT * FROM packages WHERE vm_id=? ORDER BY container IS NOT NULL, container, name",
                                 (vm_id,)),
@@ -1514,7 +1519,7 @@ async def cve_result(cve_id, refresh=False):
     """Vendor data for the CVE (cached a few hours) and its comparison with the inventory."""
     data = None if refresh else cve.cached(cve_id)
     if not data:
-        fetched = await asyncio.to_thread(cve.fetch, cve_id, db.get_setting("http_proxy", ""))
+        fetched = await asyncio.to_thread(cve.fetch, cve_id, db.get_setting("http_proxy", ""), cve.inventory_families())
         answered = any(s["error"] is None for s in fetched["sources"].values())
         data = cve.store(cve_id, fetched) if answered else {**fetched, "fetched_at": None}
     if not cve.kev_loaded()[0]:          # first lookup before the daily download: get the KEV catalog now
@@ -1557,7 +1562,7 @@ async def cve_page(request: Request):
                    vendor=cve.vendor_summary(data), unevaluated=cve.unevaluated(data),
                    watched=watch.get(cve_id), watch_history=watch.history(cve_id, limit=200),   # paged on the page
                    watch_events=watch.events(cve_id, limit=200), event_labels=watch.EVENT_LABELS,
-                   kev=cve.kev_info(cve_id), kev_loaded=cve.kev_loaded(), fetched_at=data.get("fetched_at"),
+                   kev=cve.kev_info(cve_id), kev_loaded=cve.kev_loaded(), epss=kev.epss(cve_id), fetched_at=data.get("fetched_at"),
                    missing_sources=cve.missing_sources(), qs=urlencode(p, doseq=True),
                    vulnerable_ids=sorted({r["vm_id"] for r in shown      # respects the filters
                                           if r["state"] in cve.BAD_STATES}))
@@ -1643,6 +1648,100 @@ async def unmanaged_page(request: Request):
 async def cve_watch_page(request: Request):
     return render(request, "cve_watch.html", watched=watch.overview(),
                   events=watch.events(limit=40), event_labels=watch.EVENT_LABELS)
+
+
+def kev_tag_id():
+    row = db.q1("SELECT id FROM tags WHERE name=?", (kev.TAG,))
+    return row["id"] if row else None
+
+
+@app.get("/cve/kev")
+async def cve_kev_page(request: Request):
+    items = kev.exposure()
+    ransom = sum(1 for i in items if (i["info"].get("knownRansomwareCampaignUse") or "").lower() == "known")
+    return render(request, "cve_kev.html", items=items, st=kev.status(), exposed=kev.exposed_servers(),
+                  ransom=ransom, kev_tag_id=kev_tag_id(), online=eol.enabled(), state_labels=cve.STATE_LABELS,
+                  epss_date=epss_date())
+
+
+# ---------- reports per organization ----------
+
+def report_request(request):
+    """(data, file name base) of the report asked in the URL, or (None, None) when no server matches.
+    Parameters: template, sections (repeated), client / environment / tag (repeated, as in the inventory),
+    title and intro (free texts)."""
+    params = query_dict(request)
+    where, args = [], []
+    multi_where(params, where, args, "vms")
+    ids = [r["id"] for r in db.q("SELECT id FROM vms" + (" WHERE " + " AND ".join(where) if where else ""), args)]
+    if not ids:
+        return None, None
+    template = request.query_params.get("template") or "full"
+    title = (request.query_params.get("title") or "")[:150]
+    intro = (request.query_params.get("intro") or "")[:3000]
+    data = report.build(ids, template, request.query_params.getlist("sections"), title, intro, report_scope(params))
+    clients = params.get("client") or []
+    base = clients[0] if len(clients) == 1 else ("all" if not where else "selection")
+    base = "no_organization" if base == NONE_VALUE else base
+    return data, re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{data['template']}_{base}").strip("_") or "report"
+
+
+def report_scope(params):
+    """Readable description of the chosen servers (for the report header)."""
+    parts = []
+    tr = i18n._
+    for field, label in (("client", "Organization"), ("environment", "Environment")):
+        vals = as_list(params.get(field))
+        if vals:
+            names = [tr("(no organization)") if v == NONE_VALUE and field == "client" else tr("(none)") if v == NONE_VALUE
+                     else v for v in vals]
+            parts.append(f"{tr(label)}: {', '.join(names)}")
+    tags = [int(t) for t in as_list(params.get("tag")) if str(t).isdigit()]
+    if tags:
+        names = [r["name"] for r in db.q(f"SELECT name FROM tags WHERE {in_clause('id', tags)} ORDER BY name", tags)]
+        parts.append(f"{tr('Tags')}: {', '.join(names)}")
+    return " · ".join(parts) if parts else tr("All servers")
+
+
+@app.get("/reports")
+async def reports_page(request: Request):
+    template = request.query_params.get("template") or "executive"
+    if template not in report.TEMPLATES:
+        template = "executive"
+    envs = [r[0] for r in db.q("SELECT DISTINCT environment FROM vms WHERE COALESCE(environment,'')<>'' ORDER BY 1")]
+    clients = [r[0] for r in db.q("SELECT DISTINCT client FROM vms WHERE COALESCE(client,'')<>'' ORDER BY 1")]
+    return render(request, "reports.html", orgs=report.organizations(), none_value=NONE_VALUE, template=template,
+                  templates_=report.TEMPLATES, sections=report.SECTIONS,
+                  client_opts=[(c, c) for c in clients] + [(NONE_VALUE, "(no organization)")],
+                  env_opts=[(e, e) for e in envs] + [(NONE_VALUE, "(none)")],
+                  tag_opts=[(t["id"], t["name"]) for t in all_tags()],
+                  params=query_dict(request))
+
+
+@app.get("/reports/view")
+async def report_view(request: Request):
+    data, _ = report_request(request)
+    if data is None:
+        return redirect("/reports")
+    db.audit("informe", f"{data['template_label']} ({data['scope']}): printable report")
+    return render(request, "report.html", r=data, state_labels=cve.STATE_LABELS, event_labels=watch.EVENT_LABELS,
+                  epss_date=epss_date(), query=request.url.query)
+
+
+@app.get("/reports/export.xlsx")
+async def report_xlsx(request: Request):
+    data, name = report_request(request)
+    if data is None:
+        return redirect("/reports")
+    blob = report.xlsx(data, i18n._)
+    db.audit("informe", f"{data['template_label']} ({data['scope']}): Excel report")
+    return file_response(blob, f"report_{name}_{datetime.now(db.TZ):%Y%m%d}.xlsx", XLSX)
+
+
+def epss_date():
+    """Date of the downloaded EPSS scores (from the file's own header), or None."""
+    m = re.search(r"score_date:(\d{4}-\d{2}-\d{2})", db.get_setting("epss_meta", "") or "")
+    return m.group(1) if m else None
 
 
 @app.post("/cve/watch")
@@ -2650,11 +2749,46 @@ async def refresh_online_data():
         catalog, kev_error = await asyncio.to_thread(cve.download_kev, db.get_setting("http_proxy", ""))
         if catalog:
             cve.store_kev(catalog)
+            kev.prune(catalog)          # CVEs that are no longer candidates
         else:
             errors["cisa-kev"] = kev_error
+        epss_error = await refresh_epss()
+        if epss_error:
+            errors["epss"] = epss_error
         db.set_setting("online_last_attempt", db.now())
         db.set_setting("online_errors", json.dumps(errors))
         return data, errors
+
+
+EPSS_LOCK = asyncio.Lock()
+
+
+async def refresh_epss():
+    """EPSS: probability of exploitation of every CVE (one public file, ~3 MB). Returns the error, or None."""
+    async with EPSS_LOCK:                      # the daily refresh and the KEV task never load it at the same time
+        rows, meta, error = await asyncio.to_thread(kev.download_epss, db.get_setting("http_proxy", ""))
+        if not rows:
+            return error
+        kev.epss_begin()
+        for i in range(0, len(rows), 20000):   # in pieces, so the app keeps answering meanwhile
+            kev.store_epss_chunk(rows[i:i + 20000])
+            await asyncio.sleep(0)
+        kev.epss_commit()
+        db.set_setting("epss_meta", meta or "")
+        db.set_setting("epss_fetched_at", db.now())
+        # The replaced table leaves its space free inside the file: compacted so the file does not stay bigger
+        free, total = (db.conn().execute(f"PRAGMA {p}").fetchone()[0] for p in ("freelist_count", "page_count"))
+        if free > total / 5:
+            db.conn().execute("VACUUM")
+        return None
+
+
+def epss_age_hours():
+    last = db.get_setting("epss_fetched_at", None)
+    try:
+        return (datetime.now(db.TZ) - datetime.strptime(last, "%Y-%m-%d %H:%M:%S").replace(tzinfo=db.TZ)).total_seconds() / 3600
+    except (TypeError, ValueError):
+        return float("inf")
 
 
 def online_min_hours():
@@ -2717,6 +2851,55 @@ async def maintenance_loop():
             pass
 
 
+async def kev_recompute():
+    """Compares the kept vendor data of every checked KEV CVE with the current inventory (no network)."""
+    for cve_id in kev.checked_cves():
+        kev.evaluate_one(cve_id)
+        await asyncio.sleep(0)          # the app keeps answering between CVEs
+    kev.sync_tag()
+
+
+async def kev_loop():
+    """Automatic exposure to actively exploited vulnerabilities: checks the KEV candidates a few per minute
+    (new ones first, the rest weekly) and recalculates the exposure whenever the inventory changes."""
+    seen, catalog_retry, epss_retry = None, 0.0, 0.0
+    while True:
+        await asyncio.sleep(KEV_INTERVAL)
+        try:
+            if not (vault.initialized and eol.enabled()):
+                continue
+            catalog = cve.kev_catalog()
+            if not kev.catalog_has_products(catalog):
+                # No catalog yet, or one from an older version without product names: download it now
+                if time.time() - catalog_retry > 3600:
+                    catalog_retry = time.time()
+                    new, _ = await asyncio.to_thread(cve.download_kev, db.get_setting("http_proxy", ""))
+                    if new:
+                        cve.store_kev(new)
+                continue
+            # EPSS: if it was never downloaded (or is older than a day), without waiting for the daily refresh
+            if time.time() - epss_retry > 3600 and epss_age_hours() > 24:
+                epss_retry = time.time()
+                await refresh_epss()
+                continue
+            sig = kev.inventory_signature()
+            if sig != seen:
+                seen = sig
+                await kev_recompute()
+                continue
+            pending = kev.due(1)
+            if pending:
+                try:
+                    fetched = await asyncio.to_thread(cve.fetch, pending[0], db.get_setting("http_proxy", ""), cve.inventory_families())
+                except Exception as e:
+                    fetched = {"sources": {"all": {"data": None, "error": f"{type(e).__name__}: {e}"}}}
+                kev.record(pending[0], fetched)
+                kev.sync_tag()
+        except Exception:
+            pass
+
+
+KEV_INTERVAL = 20      # seconds between two KEV checks: ~180 per hour, gentle with the public sources
 _background = set()
 
 
@@ -2732,7 +2915,7 @@ def startup():
     db.ex("UPDATE job_results SET status='error', stderr='Interrupted by an application restart' "
           "WHERE status IN ('pending','running')")
     db.ex("UPDATE jobs SET finished_at=? WHERE finished_at IS NULL", (db.now(),))
-    for loop in (auto_scan_loop, maintenance_loop):
+    for loop in (auto_scan_loop, maintenance_loop, kev_loop):
         _background.add(asyncio.create_task(loop()))
 
 

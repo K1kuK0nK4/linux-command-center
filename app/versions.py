@@ -157,7 +157,7 @@ def compare(installed, target, family):
     so "openssl < 3.0.7-28.el9" works even if on RHEL the package is "1:3.0.7-27.el9".
     """
     ignore_epoch = ":" not in target
-    if family == "rpm":
+    if family in ("rpm", "pacman"):              # pacman's vercmp follows rpm's algorithm
         return rpm_compare(installed, target, ignore_epoch)
     return dpkg_compare(installed, target, ignore_epoch)
 

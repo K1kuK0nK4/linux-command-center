@@ -29,6 +29,7 @@ if has rpm && grep -qiE '^ID(_LIKE)?="?[^"]*(rhel|fedora|centos|suse|amzn)' /etc
 elif has dpkg-query; then PKG=deb
 elif has rpm; then PKG=rpm
 elif has apk; then PKG=apk
+elif [ -d /var/lib/pacman/local ]; then PKG=pacman
 fi
 # Package that installed a file ("" = none: installed by hand). /usr/bin/x may be registered as /bin/x.
 lcc_owner_q() {
@@ -36,12 +37,21 @@ lcc_owner_q() {
     rpm) rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null | grep -v ' ' | head -n 1 ;;
     deb) dpkg -S "$1" 2>/dev/null | head -n 1 | cut -d: -f1 ;;
     apk) apk info --who-owns "$1" 2>/dev/null | awk '{print $NF}' | head -n 1 ;;
+    pacman) pacman -Qqo "$1" 2>/dev/null | head -n 1 ;;
   esac
 }
 lcc_owner() {
   o=$(lcc_owner_q "$1")
   if [ -z "$o" ]; then case "$1" in /usr/bin/*|/usr/sbin/*|/usr/lib/*|/usr/lib64/*) o=$(lcc_owner_q "${1#/usr}");; esac; fi
   echo "$o"
+}
+# Arch Linux and derivatives: the local package database is read directly, nothing is run
+# (name|version|arch|install time|base package|packager)
+lcc_pacman() {
+  awk 'FNR==1 && NR>1 {print n"|"v"|"a"|"d"|"b"|"p; n=v=a=d=b=p=""}
+       /^%/ {k=$0; next} NF {if (k=="%NAME%") n=$0; else if (k=="%VERSION%") v=$0; else if (k=="%ARCH%") a=$0;
+       else if (k=="%INSTALLDATE%") d=$0; else if (k=="%BASE%") b=$0; else if (k=="%PACKAGER%") p=$0}
+       END {if (n!="") print n"|"v"|"a"|"d"|"b"|"p}' /var/lib/pacman/local/*/desc 2>/dev/null
 }
 """
 
@@ -52,7 +62,7 @@ sec HOSTNAME; hostname 2>/dev/null || uname -n
 sec KERNEL; uname -r
 sec ARCH; uname -m
 sec UPTIME; cat /proc/uptime 2>/dev/null
-sec REBOOTREQ; [ -f /var/run/reboot-required ] && echo yes
+sec REBOOTREQ; { [ -f /var/run/reboot-required ] || [ -f /run/reboot-needed ]; } && echo yes
 if [ "$PKG" = deb ]; then
   sec DPKG; dpkg-query -W -f='${Status}|${Package}|${Version}|${Architecture}\n' </dev/null 2>/dev/null
   sec APTHIST
@@ -66,14 +76,28 @@ elif [ "$PKG" = rpm ]; then
   sec RPM; rpm -qa --qf '%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}|%{INSTALLTIME}\n' </dev/null 2>/dev/null
   sec RPMVENDOR; rpm -qa --qf '%{NAME}|%{VENDOR}\n' </dev/null 2>/dev/null
   sec RPMSRC; rpm -qa --qf '%{NAME}|%{SOURCERPM}\n' </dev/null 2>/dev/null
-  if has dnf; then PM=dnf; else PM=yum; fi
-  sec RPMUPG; timeout 60 $PM -q -C check-update </dev/null 2>/dev/null; echo "EXIT=$?"
-  sec RPMSEC
-  if [ "$PM" = dnf ]; then timeout 60 dnf -q -C updateinfo list --security </dev/null 2>/dev/null; echo "EXIT=$?"
-  else timeout 60 yum -q -C updateinfo list security </dev/null 2>/dev/null; echo "EXIT=$?"; fi
+  if has zypper; then
+    # SUSE: only when the repositories are already in the local cache. Without it zypper would try to download
+    # their metadata even with --no-refresh, and nothing must be downloaded or changed on the server.
+    if [ -n "$(ls -A /var/cache/zypp/raw 2>/dev/null)" ]; then
+      sec ZYPPUPG; timeout 60 zypper --non-interactive --no-refresh list-updates </dev/null 2>/dev/null; echo "EXIT=$?"
+      sec ZYPPSEC; timeout 60 zypper --non-interactive --no-refresh list-patches --category security </dev/null 2>/dev/null; echo "EXIT=$?"
+    else
+      sec ZYPPUPG; echo "EXIT=nocache"
+    fi
+  else
+    if has dnf; then PM=dnf; else PM=yum; fi
+    sec RPMUPG; timeout 60 $PM -q -C check-update </dev/null 2>/dev/null; echo "EXIT=$?"
+    sec RPMSEC
+    if [ "$PM" = dnf ]; then timeout 60 dnf -q -C updateinfo list --security </dev/null 2>/dev/null; echo "EXIT=$?"
+    else timeout 60 yum -q -C updateinfo list security </dev/null 2>/dev/null; echo "EXIT=$?"; fi
+  fi
 elif [ "$PKG" = apk ]; then
   sec APK; apk info -v </dev/null 2>/dev/null
   sec APKSRC; awk -F: '/^P:/{p=$2} /^o:/{print p"|"$2}' /lib/apk/db/installed 2>/dev/null
+  sec APKUPG; apk version -l '<' </dev/null 2>/dev/null; echo "EXIT=$?"
+elif [ "$PKG" = pacman ]; then
+  sec PACMAN; lcc_pacman
 fi
 sec SNAP; has snap && snap list </dev/null 2>/dev/null
 sec PORTS; ss -tuln </dev/null 2>/dev/null || netstat -tuln </dev/null 2>/dev/null
@@ -111,10 +135,13 @@ elif [ "$PKG" = rpm ]; then
 elif [ "$PKG" = apk ]; then
   sec APK; apk info -v 2>/dev/null
   sec APKSRC; awk -F: '/^P:/{p=$2} /^o:/{print p"|"$2}' /lib/apk/db/installed 2>/dev/null
+elif [ "$PKG" = pacman ]; then
+  sec PACMAN; lcc_pacman
 fi
 """
 
-RPM_KERNELS = {"kernel", "kernel-core", "kernel-uek", "kernel-uek-core", "kernel-rt-core"}
+RPM_KERNELS = {"kernel", "kernel-core", "kernel-uek", "kernel-uek-core", "kernel-rt-core",
+               "kernel-default", "kernel-default-base", "kernel-azure", "kernel-rt", "kernel-64kb"}      # last: SUSE
 
 # Default probes: (name, executable, command, regular expression with the version in group 1)
 DEFAULT_PROBES = [
@@ -316,7 +343,31 @@ def parse_package_sections(s):
             if m:
                 packages.append((m.group(1), m.group(2), "", "apk"))
         return "apk", packages
+    if "PACMAN" in s:
+        for name, version, arch, *_ in _pacman_rows(s):
+            packages.append((name, version, arch, "pacman"))
+        return "pacman", packages
     return "", packages
+
+
+def _pacman_rows(s):
+    """[(name, version, arch, installed epoch, base package, packager)] from the PACMAN section."""
+    out = []
+    for line in s.get("PACMAN", []):
+        parts = line.strip().split("|")
+        if len(parts) == 6 and parts[0] and parts[1]:
+            out.append(tuple(parts))
+    return out
+
+
+def os_identity(osr):
+    """ID_LIKE and the Ubuntu/Debian release a derivative is built on (Linux Mint and Pop!_OS write
+    UBUNTU_CODENAME, LMDE and others DEBIAN_CODENAME): the CVE lookup uses them to apply the right data."""
+    like = " ".join(osr.get("ID_LIKE", "").lower().split())
+    base = (osr.get("UBUNTU_CODENAME") or osr.get("DEBIAN_CODENAME") or "").lower().strip()
+    if not base and osr.get("ID", "").lower() not in ("ubuntu", "debian") and ("ubuntu" in like or "debian" in like):
+        base = osr.get("VERSION_CODENAME", "").lower().strip()
+    return like or None, base or None
 
 
 def parse_container(out, probes=()):
@@ -326,8 +377,9 @@ def parse_container(out, probes=()):
     osr = parse_os_release(s.get("OSRELEASE", []))
     family, packages = parse_package_sections(s)
     packages += [(name, ver, "", "probe", meta) for name, ver, meta in parse_probes(s.get("PROBES", []), probes)]
+    like, base = os_identity(osr)
     return {"os_id": osr.get("ID", ""), "os_name": osr.get("NAME", ""), "os_version": osr.get("VERSION_ID", ""),
-            "os_family": family, "packages": packages, "sources": parse_sources(s), "vendors": parse_vendors(s)}
+            "os_like": like, "os_base": base, "os_family": family, "packages": packages, "sources": parse_sources(s), "vendors": parse_vendors(s)}
 
 
 def parse_unmanaged(lines):
@@ -348,6 +400,8 @@ def parse_vendors(s):
         name, sep, vendor = line.partition("|")
         if sep and name.strip():
             out[name.strip()] = vendor.strip() if vendor.strip() not in ("", "(none)") else "(none)"
+    for name, *_, packager in _pacman_rows(s):
+        out[name] = packager.strip() or "(none)"
     return out
 
 
@@ -361,8 +415,11 @@ def parse_sources(s):
             out[name] = src.split(" ")[0] or name          # dpkg may add "(version)" after the name
     for line in s.get("RPMSRC", []):
         name, sep, srpm = line.strip().partition("|")
-        if sep and name and srpm.endswith(".src.rpm"):
-            out[name] = srpm[:-len(".src.rpm")].rsplit("-", 2)[0]   # httpd-2.4.57-5.el9.src.rpm -> httpd
+        if sep and name and srpm.endswith((".src.rpm", ".nosrc.rpm")):
+            # httpd-2.4.57-5.el9.src.rpm -> httpd (SUSE kernels come from .nosrc.rpm)
+            out[name] = srpm.rsplit(".", 2)[0].rsplit("-", 2)[0]
+    for name, _, _, _, base, _ in _pacman_rows(s):
+        out[name] = base or name                                     # Arch: pkgbase (the tracker uses it)
     return out
 
 
@@ -392,6 +449,7 @@ def parse(out, probes=()):
     info["os_id"] = osr.get("ID", "")
     info["os_name"] = osr.get("NAME") or first("REDHAT")
     info["os_version"] = osr.get("VERSION_ID", "")
+    info["os_like"], info["os_base"] = os_identity(osr)
     if not info["os_version"] and first("REDHAT"):
         m = re.search(r"release\s+([\d.]+)", first("REDHAT"))
         info["os_version"] = m.group(1) if m else ""
@@ -448,11 +506,29 @@ def parse(out, probes=()):
             for k in kernels[1:]:
                 if versions.rpm_compare(k, latest) > 0:
                     latest = k
-            info["reboot_required"] = 0 if info["kernel"].startswith(latest) else 1
-        info["pending_updates"] = _parse_rpm_updates(s.get("RPMUPG", []))
-        info["pending_security"] = _parse_rpm_security(s.get("RPMSEC", []))
+            # SUSE: uname 5.14.21-150500.55.39-default for the package 5.14.21-150500.55.39.1
+            running = re.sub(r"-(default|azure|rt|64kb)$", "", info["kernel"])
+            info["reboot_required"] = 0 if (info["kernel"].startswith(latest) or latest.startswith(running + ".")) else 1
+        if "ZYPPUPG" in s:                       # SUSE
+            info["pending_updates"] = _parse_zypper(s["ZYPPUPG"], updates=True)
+            info["pending_security"] = _parse_zypper(s.get("ZYPPSEC", []), updates=False)
+            info["reboot_required"] = max(info["reboot_required"], 1 if first("REBOOTREQ") == "yes" else 0)
+        else:
+            info["pending_updates"] = _parse_rpm_updates(s.get("RPMUPG", []))
+            info["pending_security"] = _parse_rpm_security(s.get("RPMSEC", []))
     elif "APK" in s:
         info["os_family"], packages = parse_package_sections(s)
+        if _exit_code(s.get("APKUPG", [])) == 0:
+            info["pending_updates"] = sum(1 for l in s["APKUPG"] if " < " in l)
+    elif "PACMAN" in s:
+        info["os_family"], packages = parse_package_sections(s)
+        dates = [int(r[3]) for r in _pacman_rows(s) if r[3].isdigit()]
+        if dates:
+            info["last_pkg_update"] = db.from_epoch(max(dates))
+        # Arch: a kernel update replaces the running kernel's modules, so a newer installed "linux" means reboot
+        kernel = next((r[1] for r in _pacman_rows(s) if r[0] == "linux"), None)
+        if kernel and info["kernel"]:
+            info["reboot_required"] = 0 if info["kernel"].replace("-arch", ".arch").startswith(kernel) else 1
     else:
         info["os_family"] = ""
 
@@ -513,6 +589,18 @@ def _parse_rpm_updates(lines):
     return count
 
 
+def _parse_zypper(lines, updates):
+    """zypper list-updates / list-patches tables: one row per pending package / patch ("v | repo | name..." or
+    "repo | SUSE-2024-1234 | security | ..."). None if zypper could not answer (e.g. no permission)."""
+    if _exit_code(lines) not in (0, 100):
+        return None
+    rows = [l for l in lines if l.count("|") >= 3 and not l.startswith(("EXIT=", "S ", "Repository"))
+            and not set(l.replace("|", "").replace("+", "").strip()) <= {"-"}]
+    if updates:
+        rows = [l for l in rows if l.split("|")[0].strip() == "v"]
+    return len(rows)
+
+
 def _parse_rpm_security(lines):
     if _exit_code(lines) != 0:
         return None
@@ -556,9 +644,9 @@ def save(vm_id, started_at, info, packages, ports, services, containers=None, co
         c.executemany("INSERT INTO packages(vm_id, name, version, arch, source, container, vendor, src_name, "
                       "path, owner) VALUES(?,?,?,?,?,?,?,?,?,?)",
                       [(vm_id, *r,
-                        (vendors.get(r[4], {}).get(r[0]) if r[3] in ("rpm", "deb")
+                        (vendors.get(r[4], {}).get(r[0]) if r[3] in ("rpm", "deb", "pacman")
                          else (m.get("variant") or None) if r[3] == "probe" else None),
-                        sources.get(r[4], {}).get(r[0]) if r[3] in ("rpm", "deb", "apk") else None,
+                        sources.get(r[4], {}).get(r[0]) if r[3] in ("rpm", "deb", "apk", "pacman") else None,
                         m.get("path"), m.get("owner"))
                        for r, m in zip(rows, metas)])
         if "unmanaged" in info:          # scans from older scripts do not touch what was found before
@@ -567,11 +655,13 @@ def save(vm_id, started_at, info, packages, ports, services, containers=None, co
                           [(vm_id, path, 1 if running else 0) for path, running in info["unmanaged"]])
         c.execute("DELETE FROM containers WHERE vm_id=?", (vm_id,))
         c.executemany("""INSERT INTO containers(vm_id, runtime, cid, name, image, state, status, ports, os_name,
-                         os_version, os_family, pkg_count, error, os_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         os_version, os_family, pkg_count, error, os_id, os_like, os_base)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                       [(vm_id, ct["runtime"], ct["cid"], ct["name"], ct["image"], ct["state"], ct["status"],
                         ct["ports"], ct.get("os_name"), ct.get("os_version"), ct.get("os_family"),
                         len([p for p in ct.get("packages", []) if p[3] != "probe"]) if ct.get("packages") else None,
-                        ct.get("error"), ct.get("os_id")) for ct in containers or []])
+                        ct.get("error"), ct.get("os_id"), ct.get("os_like"), ct.get("os_base"))
+                       for ct in containers or []])
         c.execute("UPDATE vms SET container_count=?, containers_error=? WHERE id=?",
                   (len(containers) if containers is not None else None, containers_error, vm_id))
         c.execute("DELETE FROM ports WHERE vm_id=?", (vm_id,))
@@ -581,12 +671,12 @@ def save(vm_id, started_at, info, packages, ports, services, containers=None, co
         c.executemany("INSERT INTO services(vm_id, name) VALUES(?,?)", [(vm_id, n) for n in services])
         c.execute("""UPDATE vms SET hostname=?, os_id=?, os_name=?, os_version=?, os_family=?, kernel=?,
                      arch=?, uptime_s=?, reboot_required=?, pending_updates=?, pending_security=?,
-                     last_pkg_update=?, pkg_count=?, last_scan_at=?, last_ok_at=?,
+                     last_pkg_update=?, pkg_count=?, last_scan_at=?, last_ok_at=?, os_like=?, os_base=?,
                      last_scan_status='ok', last_scan_error=NULL WHERE id=?""",
                   (info["hostname"], info["os_id"], info["os_name"], info["os_version"], info["os_family"],
                    info["kernel"], info["arch"], info["uptime_s"], info["reboot_required"],
                    info["pending_updates"], info["pending_security"], info["last_pkg_update"], count,
-                   ts, ts, vm_id))
+                   ts, ts, info.get("os_like"), info.get("os_base"), vm_id))
         scan_id = c.execute("""INSERT INTO scan_history(vm_id, started_at, finished_at, status, pkg_count,
                                added, removed, changed) VALUES(?,?,?,?,?,?,?,?)""",
                             (vm_id, started_at, ts, "ok", count,

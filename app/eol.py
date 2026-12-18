@@ -27,7 +27,10 @@ MAX_BYTES = 30_000_000
 # os-release ID -> endoflife.date product
 OS_PRODUCTS = {"ubuntu": "ubuntu", "debian": "debian", "rhel": "rhel", "rocky": "rocky-linux",
                "almalinux": "almalinux", "centos": "centos", "ol": "oracle-linux", "alpine": "alpine-linux",
-               "amzn": "amazon-linux", "sles": "sles", "fedora": "fedora"}
+               "amzn": "amazon-linux", "sles": "sles", "sles_sap": "sles", "sled": "sles", "fedora": "fedora",
+               "opensuse-leap": "opensuse", "sle-micro": "suse-linux-micro", "sl-micro": "suse-linux-micro",
+               "linuxmint": "linuxmint", "pop": "pop-os", "centos-stream": "centos-stream", "eurolinux": "eurolinux",
+               "mageia": "mageia", "photon": "photon", "devuan": "devuan", "mx": "mxlinux", "nixos": "nixos"}
 # Fallback by distribution name (containers only store the name)
 OS_NAMES = {"ubuntu": "ubuntu", "debian gnu/linux": "debian", "red hat enterprise linux": "rhel",
             "rocky linux": "rocky-linux", "almalinux": "almalinux", "centos linux": "centos",
@@ -51,7 +54,8 @@ PATTERNS = [
 # Who builds the distribution's own rpm packages, by os-release ID
 RPM_VENDORS = {"rhel": r"Red Hat", "centos": r"CentOS", "rocky": r"Rocky", "almalinux": r"AlmaLinux",
                "ol": r"Oracle", "amzn": r"Amazon", "sles": r"SUSE", "opensuse-leap": r"SUSE|openSUSE",
-               "fedora": r"Fedora"}
+               "sles_sap": r"SUSE", "sled": r"SUSE", "sle-micro": r"SUSE", "sl-micro": r"SUSE",
+               "opensuse-tumbleweed": r"openSUSE|SUSE", "fedora": r"Fedora"}
 DEB_DISTRO = re.compile(r"@(lists\.|packages\.)?(ubuntu\.com|canonical\.com|debian\.org)|@tracker\.debian\.org"
                         r"|alioth-lists\.debian\.net|lists\.alioth\.debian\.org", re.I)
 # Version suffixes that only the distribution itself uses (1.2-3ubuntu0.4, 1.2-3+deb12u1). Third-party
@@ -234,6 +238,10 @@ def third_party(os_id, pkg):
     source, vendor = pkg["source"], pkg["vendor"]
     if source == "apk":
         return False
+    if source == "pacman" and vendor is not None:
+        # Official packages are signed by their packagers (…@archlinux.org, Manjaro, EndeavourOS…); the AUR and
+        # anything built on the machine say "Unknown Packager"
+        return not re.search(r"archlinux|manjaro|endeavouros|artix|cachyos|garuda", vendor, re.I)
     if source not in ("rpm", "deb") or vendor is None:
         return None
     if source == "rpm":
@@ -270,7 +278,7 @@ def app_status(vm_id, os_id=None):
 
 OS_TAG = "EOL:SO"      # the server's operating system is past its end of life
 APP_TAG = "EOL:App"    # at least one third-party application is past its end of life
-AUTO_TAGS = (OS_TAG, APP_TAG)
+AUTO_TAGS = (OS_TAG, APP_TAG, "KEV")   # KEV: exposed to an actively exploited vulnerability (kev.py)
 TAG_COLOR = "#e34948"
 
 

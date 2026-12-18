@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_kev.html" import epss_badge %}
 {% block content %}
 <div class="head">
   <h1>Dashboard</h1>
@@ -35,6 +36,9 @@
   <a class="kpi {{ 'bad' if open_cves else 'ok' if watched else '' }}" href="/cve/watch" title="Followed CVEs that still have affected servers">
     <div class="n">{{ open_cves|length }}</div>
     <div class="l">Followed CVEs still affecting servers{% if watched %} <span class="muted">(of {{ watched|length }})</span>{% endif %}</div></a>
+  <a class="kpi {{ 'bad' if kev_exposed else 'ok' if kev_st.checked else '' }}" href="/cve/kev" title="Servers with a package affected by a vulnerability that is being exploited (CISA KEV)">
+    <div class="n">{{ kev_exposed }}</div>
+    <div class="l">Servers exposed to exploited vulnerabilities{% if kev_items %} <span class="muted">({{ kev_items|length }} CVE)</span>{% endif %}</div></a>
 </div>
 {% endif %}
 
@@ -54,13 +58,15 @@
       <h2>{{ widget_names[w] }}</h2>
     </div>
   {% if w == 'clients' %}
-    <p class="hint" style="margin-top:0">Connect the organization's VPN and press <b>Scan</b> to scan only its servers.</p>
+    <p class="hint" style="margin-top:0">Connect the organization's VPN and press <b>Scan</b> to scan only its servers.
+      <span>The report button gives a printable summary (PDF) and an Excel file.</span> <a href="/reports">All reports</a></p>
     <table class="paged" data-page-fit>
       <thead><tr><th>Organization</th><th>Servers</th><th title="Last successful scan">Last OK scan</th><th></th></tr></thead>
       <tbody>{% for r in clients %}<tr>
         <td><a href="/vms?client={{ (r.c or '__none__')|urlencode }}">{{ r.c or '(no organization)' }}</a></td><td>{{ r.n }}{% if r.err %} <span class="badge b-bad" title="Servers with errors in the last scan">{{ r.err }} err.</span>{% endif %}</td>
         <td class="small">{{ r.last_ok|ago }}</td>
-        <td><button onclick='startScan({client: {{ r.c|tojson }}})' title="Scan this organization&#x27;s servers">Scan</button></td>
+        <td style="white-space:nowrap"><button onclick='startScan({client: {{ r.c|tojson }}})' title="Scan this organization&#x27;s servers">Scan</button>
+          <a class="btn" href="/reports/view?client={{ (r.c or '__none__')|urlencode }}" target="_blank" rel="noopener" title="Report of this organization">Report</a></td>
       </tr>{% endfor %}</tbody>
     </table>
     <div class="pager"></div>
@@ -93,6 +99,17 @@
       {% else %}<tr><td colspan="3" class="muted">No CVE followed yet: look one up in <a href="/cve">CVE lookup</a> and press "Follow this CVE".</td></tr>{% endfor %}</tbody>
     </table>
     <div class="pager"></div>
+  {% elif w == 'kev' %}
+    <table class="paged" data-page-fit>
+      <thead><tr><th>CVE</th><th title="Probability of exploitation in the next 30 days">EPSS</th><th>Servers</th></tr></thead>
+      <tbody>{% for k in kev_items %}
+        <tr><td><a href="/cve?id={{ k.cve }}">{{ k.cve }}</a>{% if (k.info.knownRansomwareCampaignUse or '')|lower == 'known' %} <span class="badge b-bad">ransomware</span>{% endif %}
+          <div class="muted small">{{ (k.info.vulnerabilityName or '')|truncate(60) }}</div></td>
+          <td>{{ epss_badge(k.epss) }}</td><td><b class="bad">{{ k.servers }}</b></td></tr>
+      {% else %}<tr><td colspan="3" class="muted">{% if kev_st.checked %}No exploited vulnerability affects your servers ({{ kev_st.checked }} of {{ kev_st.candidates }} checked).{% else %}Not checked yet: it starts by itself with the online data switch on.{% endif %}</td></tr>{% endfor %}</tbody>
+    </table>
+    <div class="pager"></div>
+    <p class="small" style="margin:6px 0 0"><a href="/cve/kev">See the detail</a></p>
   {% endif %}
   </div>
   {% endfor %}

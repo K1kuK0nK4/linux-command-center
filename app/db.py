@@ -247,6 +247,36 @@ CREATE TABLE IF NOT EXISTS cve_watch_events (
     detail TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_watch_events ON cve_watch_events(cve, at);
+
+-- Automatic exposure to actively exploited vulnerabilities (CISA KEV): vendor data of each checked candidate
+-- (to compare it again with the inventory after every scan, without the network) and the current hits
+CREATE TABLE IF NOT EXISTS kev_checks (
+    cve TEXT PRIMARY KEY,
+    checked_at TEXT,
+    last_error TEXT,
+    data TEXT                  -- JSON {"sources": ...} as in the CVE lookup cache
+);
+CREATE TABLE IF NOT EXISTS kev_hits (
+    cve TEXT NOT NULL,
+    vm_id INTEGER NOT NULL REFERENCES vms(id) ON DELETE CASCADE,
+    container TEXT,
+    package TEXT,
+    installed TEXT,
+    fixed TEXT,
+    state TEXT,
+    advisory TEXT,
+    via TEXT,
+    note TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_kev_hits ON kev_hits(cve);
+CREATE INDEX IF NOT EXISTS ix_kev_hits_vm ON kev_hits(vm_id);
+-- EPSS (FIRST.org): probability of exploitation in the next 30 days, from the daily public file
+-- WITHOUT ROWID: the CVE is the key, so the table is stored once (no extra index): ~17 MB for 430,000 CVEs
+CREATE TABLE IF NOT EXISTS epss (
+    cve TEXT PRIMARY KEY,
+    score REAL,
+    percentile REAL
+) WITHOUT ROWID;
 """
 
 _conn = None
@@ -283,6 +313,15 @@ def _migrate(c):
                                  ("path", "TEXT"), ("owner", "TEXT")])
     _add_columns(c, "probes", [("cpe", "TEXT")])
     _add_columns(c, "containers", [("os_id", "TEXT")])
+    # EPSS table of the first version (rowid + separate index, ~28 MB): rebuilt compact, downloaded again
+    epss_sql = (c.execute("SELECT sql FROM sqlite_master WHERE name='epss'").fetchone() or [""])[0] or ""
+    if "WITHOUT ROWID" not in epss_sql.upper():
+        c.execute("DROP TABLE IF EXISTS epss")
+        c.execute("CREATE TABLE epss (cve TEXT PRIMARY KEY, score REAL, percentile REAL) WITHOUT ROWID")
+        c.execute("DELETE FROM settings WHERE key IN ('epss_fetched_at', 'epss_meta')")
+    # os-release ID_LIKE and the Ubuntu/Debian release a derivative is built on (Mint, Pop!_OS, Raspberry Pi OS...)
+    for table in ("vms", "containers"):
+        _add_columns(c, table, [("os_like", "TEXT"), ("os_base", "TEXT")])
     c.execute("CREATE INDEX IF NOT EXISTS ix_packages_src ON packages(src_name)")
     _add_columns(c, "package_changes", [("container", "TEXT")])
     _add_columns(c, "vms", [("container_count", "INTEGER"), ("containers_error", "TEXT"),

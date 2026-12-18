@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_kev.html" import kev_table %}
+{% block content %}
+<h1>CVE lookup</h1>
+<div class="tabs big" style="margin-bottom:16px">
+  <a href="/cve">Lookup</a>
+  <a href="/cve/watch">Followed CVEs{% if watch_count() %}<span class="tab-count">{{ watch_count() }}</span>{% endif %}</a>
+  <a href="/cve/kev" class="active">Exploited (KEV){% if items %}<span class="tab-count">{{ items|length }}</span>{% endif %}</a>
+</div>
+<p class="muted">Vulnerabilities that are being exploited right now (CISA KEV catalog) and affect your servers, checked
+  automatically with the same sources and rules as the lookup. Only the KEV entries whose product looks like something
+  installed are checked (new entries first, the rest every week), and the result follows every new scan.
+  Sorted by urgency: used in ransomware campaigns first, then by EPSS.</p>
+
+{% if not online %}
+<div class="alert warn">The online data switch is off (<a href="/settings#online">Settings → Online data</a>): the KEV catalog is not checked.</div>
+{% elif not st.has_products %}
+<div class="alert">Waiting for the KEV catalog download (it is fetched automatically within a few minutes).</div>
+{% endif %}
+
+<div class="kpis">
+  <div class="kpi {{ 'bad' if items else 'ok' if st.checked else '' }}"><div class="n">{{ items|length }}</div><div class="l">Exploited vulnerabilities affecting you</div></div>
+  <a class="kpi {{ 'bad' if exposed else '' }}" href="/vms?tag={{ kev_tag_id or '' }}"><div class="n">{{ exposed }}</div><div class="l">Exposed servers (tag KEV)</div></a>
+  <div class="kpi {{ 'bad' if ransom else '' }}"><div class="n">{{ ransom }}</div><div class="l">Used in ransomware campaigns</div></div>
+  <div class="kpi"><div class="n">{{ st.checked }}<span class="muted" style="font-size:.5em"> / {{ st.candidates }}</span></div>
+    <div class="l">KEV entries checked (of those that could apply)</div></div>
+</div>
+<p class="small muted">
+  <span>{% if st.fetched_at %}Catalog: {{ st.catalog }} CVEs, downloaded {{ st.fetched_at[:16] }}.{% else %}Catalog: {{ st.catalog }} CVEs.{% endif %}</span>
+  {% if st.checked < st.candidates %}<span>First pass in progress: about {{ ((st.candidates - st.checked) / 3)|round|int }} min left.</span>{% endif %}
+  {% if st.last %}<span>Last check: {{ st.last[:16] }}.</span>{% endif %}
+  {% if st.failed %}<span class="warn">{{ st.failed }} checks had a source that did not answer: they are retried every hour.</span>{% endif %}
+  {% if epss_date %}<span>EPSS of {{ epss_date }}.</span>{% endif %}</p>
+
+{% if items %}
+<div class="filters"><input data-filter="#kev-table" placeholder="Filter by CVE, server, package..."></div>
+<div class="table-wrap">{{ kev_table(items, state_labels) }}</div>
+{% elif st.checked %}
+<p class="ok">None of the exploited vulnerabilities checked so far affects your servers.</p>
+{% endif %}
+{% endblock %}

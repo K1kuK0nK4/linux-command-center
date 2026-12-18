@@ -150,8 +150,13 @@ def overview():
         out.append({**dict(w), "affected_first": bad(first) if hist else None, "affected_now": bad(last) if hist else None,
                     "no_fix_now": last.get("vulnerable_nofix", 0) + last.get("wontfix", 0) if hist else None,
                     "patched_now": (last.get("patched", 0) + last.get("upstream_patched", 0)) if hist else None,
-                    "last_event": dict(ev) if ev else None, "kev": cve.kev_info(w["cve"])})
+                    "last_event": dict(ev) if ev else None, "kev": cve.kev_info(w["cve"]), "epss": _epss(w["cve"])})
     return out
+
+
+def _epss(cve_id):
+    r = db.q1("SELECT score, percentile FROM epss WHERE cve=?", (cve_id,))
+    return {"score": r["score"], "percentile": r["percentile"]} if r else None
 
 
 def due():

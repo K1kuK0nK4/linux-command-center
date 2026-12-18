@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_kev.html" import kev_table %}
 {% block title %}{{ vm.name }} · Linux Command Center{% endblock %}
 {% block content %}
 <div class="head">
@@ -108,6 +109,15 @@
     The rest (libraries and system tools) follow the operating system: while it is supported, the distribution
     keeps patching them.</p>
   {% endif %}
+</div>
+{% endif %}
+
+{% if kev_items %}
+<div class="card" style="border-color:var(--bad, #e34948)">
+  <h2 style="margin-top:0">Actively exploited vulnerabilities <span class="badge b-bad">{{ kev_items|length }}</span></h2>
+  <p class="small muted" style="margin-top:0">In the CISA KEV catalog (being exploited right now) and affecting this server or its
+    containers, checked automatically with the same rules as the CVE lookup. Patch these first.</p>
+  {{ kev_table(kev_items, state_labels, show_server=False, size=10, table_id='vm-kev') }}
 </div>
 {% endif %}
 

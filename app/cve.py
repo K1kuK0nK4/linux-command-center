@@ -7,7 +7,13 @@ fixed version it gives with the versions in the inventory (rpm/dpkg rules, backp
   Ubuntu    ubuntu.com/security/cves                    (OSV copy as fallback)
   Debian    api.osv.dev  DEBIAN-CVE-...
   Alpine    api.osv.dev  ALPINE-CVE-...
+  SUSE      ftp.suse.com CSAF VEX per CVE                SLES, SLE Micro, openSUSE Leap and Tumbleweed
+  Amazon    explore.alas.aws.amazon.com + its advisories Amazon Linux 1, 2 and 2023
+  Arch      security.archlinux.org (CVE and AVG groups)  Arch Linux and derivatives (Manjaro, EndeavourOS...)
   CISA KEV  known exploited vulnerabilities catalog (downloaded once a day with the end-of-life data)
+Derivatives are matched through os-release ID_LIKE and the Ubuntu/Debian release they are built on (Linux Mint,
+Pop!_OS, Raspberry Pi OS...). Distributions without per-CVE data (Fedora, Gentoo...) are compared with the
+software vendor's own affected versions (CVE.org / NVD).
 
 The result is version-based: conditions such as "only if HTTP/2 is enabled" are not evaluated. The
 vendor's notes and mitigation text are shown so they can be checked by hand.
@@ -17,6 +23,7 @@ Vendors publish fixes per SOURCE package (apache2), while servers have binary pa
 import fnmatch
 import json
 import re
+import time
 from functools import cmp_to_key
 import urllib.error
 import urllib.request
@@ -36,7 +43,17 @@ SOURCES = {
     "nvd": "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={}",
 }
 SOURCE_NAMES = {"redhat": "Red Hat", "ubuntu": "Ubuntu", "osv_ubuntu": "Ubuntu (OSV)", "debian": "Debian",
-                "alpine": "Alpine", "cveorg": "CVE.org", "nvd": "NVD"}
+                "alpine": "Alpine", "cveorg": "CVE.org", "nvd": "NVD", "suse": "SUSE", "amazon": "Amazon Linux",
+                "arch": "Arch Linux"}
+# Distributions whose data is only asked for when the inventory has one of their servers or containers
+# (several requests per CVE each): source -> family
+ON_DEMAND = {"suse": "suse", "amazon": "amazon", "arch": "arch"}
+SUSE_VEX = "https://ftp.suse.com/pub/projects/security/csaf-vex/"
+SUSE_MAX_BYTES = 30_000_000                 # a kernel CVE lists every SUSE product and kernel flavour
+AMAZON_CVE = "https://explore.alas.aws.amazon.com/{}.json"
+AMAZON_PLATFORMS = {"amzn1": "1", "amzn2": "2", "amzn2023": "2023"}
+ARCH_CVE = "https://security.archlinux.org/{}.json"
+ARCH_GROUP = "https://security.archlinux.org/{}.json"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 MAX_BYTES = 5_000_000
 KEV_MAX_BYTES = 40_000_000
@@ -49,6 +66,9 @@ NAME_FAMILY = (("red hat", "rhel"), ("rocky", "rhel"), ("almalinux", "rhel"), ("
                ("oracle linux", "rhel"), ("ubuntu", "ubuntu"), ("debian", "debian"), ("alpine", "alpine"))
 UBUNTU_CODENAMES = {"xenial": "16.04", "bionic": "18.04", "focal": "20.04", "jammy": "22.04", "noble": "24.04",
                     "oracular": "24.10", "plucky": "25.04", "questing": "25.10", "resolute": "26.04"}
+DEBIAN_CODENAMES = {"stretch": "9", "buster": "10", "bullseye": "11", "bookworm": "12", "trixie": "13", "forky": "14"}
+SUSE_IDS = ("sles", "sles_sap", "sled", "sle-micro", "sl-micro", "opensuse-leap", "opensuse-tumbleweed",
+            "opensuse-slowroll", "opensuse")
 UBUNTU_FIXED = {"released"}
 UBUNTU_NOT_AFFECTED = {"not-affected", "DNE"}
 UBUNTU_WONTFIX = {"ignored"}
@@ -103,8 +123,10 @@ def _get_json(opener, url, max_bytes=MAX_BYTES, timeout=20):
         return None, f"{type(e).__name__}: {e}"
 
 
-def fetch(cve, proxy=""):
-    """Reads every source for one CVE. {source: {"data": json or None, "error": str or None}}."""
+def fetch(cve, proxy="", families=None):
+    """Reads every source for one CVE. {source: {"data": json or None, "error": str or None}}.
+    families: the distribution families in the inventory (inventory_families()); the sources of SUSE, Amazon
+    Linux and Arch are only asked when one of theirs is there. None = every source."""
     opener = _opener(proxy)
     out = {}
     for name, url in SOURCES.items():
@@ -112,7 +134,151 @@ def fetch(cve, proxy=""):
             continue                                   # only needed when ubuntu.com fails
         data, error = _get_json(opener, url.format(cve))
         out[name] = {"data": _slim(name, data) if isinstance(data, dict) else None, "error": error}
+    fetchers = {"suse": _fetch_suse, "amazon": _fetch_amazon, "arch": _fetch_arch}
+    for name, family in ON_DEMAND.items():
+        if families is None or family in families:
+            try:
+                data, error = fetchers[name](opener, cve)
+            except Exception as e:                     # never mistaken for "no record"
+                data, error = None, f"{type(e).__name__}: {e}"
+            out[name] = {"data": data, "error": error}
     return {"sources": out}
+
+
+def _get_text(opener, url, max_bytes, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": "linux-command-center"})
+    with opener.open(req, timeout=timeout) as r:
+        body = r.read(max_bytes + 1)
+    if len(body) > max_bytes:
+        raise ValueError("response too large")
+    return body.decode("utf-8", "replace")
+
+
+_SUSE_INDEX = {"at": 0.0, "paths": {}}
+
+
+def _suse_index(opener):
+    """{cve-id: path} of SUSE's VEX files (their folder is not always the CVE's year). Kept for a day."""
+    if time.time() - _SUSE_INDEX["at"] > 86400 or not _SUSE_INDEX["paths"]:
+        text = _get_text(opener, SUSE_VEX + "index.txt", 20_000_000)
+        _SUSE_INDEX["paths"] = {p.rsplit("/", 1)[-1][:-5]: p for p in text.split() if p.endswith(".json")}
+        _SUSE_INDEX["at"] = time.time()
+    return _SUSE_INDEX["paths"]
+
+
+def suse_release(product):
+    """SUSE product name -> the release key used for servers: 'SUSE Linux Enterprise Server 15 SP5-LTSS' and
+    'SUSE Linux Enterprise Module for Basesystem 15 SP5' -> '15.5'; 'openSUSE Leap 15.6' -> 'leap 15.6';
+    'SUSE Linux Enterprise Micro 5.5' -> 'micro 5.5'; 'openSUSE Tumbleweed' -> 'tumbleweed'. Others: None."""
+    p = (product or "").strip()
+    if p.startswith("openSUSE Tumbleweed"):
+        return "tumbleweed"
+    m = re.match(r"^openSUSE Leap (\d+\.\d+)$", p)
+    if m:
+        return "leap " + m.group(1)
+    m = re.match(r"^SUSE Linux (?:Enterprise )?Micro (\d+\.\d+)", p)
+    if m:
+        return "micro " + m.group(1)
+    m = re.match(r"^SUSE Linux Enterprise (?!Micro)[\w ()/-]*?\b(1\d)(?:\.(\d+)| SP(\d+))?(?=$|[- ])", p)
+    if m:
+        return f"{m.group(1)}.{m.group(2) or m.group(3) or 0}"
+    return None
+
+
+def _fetch_suse(opener, cve):
+    """SUSE's CSAF VEX file of the CVE, reduced to [release, package, state, fixed version] per product."""
+    year = int(cve.split("-")[1])
+    data, error = _get_json(opener, f"{SUSE_VEX}{max(2023, year)}/{cve.lower()}.json", SUSE_MAX_BYTES, 60)
+    if data is None and error is None:                      # not in that folder: look it up in the index
+        path = _suse_index(opener).get(cve.lower())
+        if not path:
+            return None, None                               # SUSE has no record of this CVE
+        data, error = _get_json(opener, SUSE_VEX + path, SUSE_MAX_BYTES, 60)
+    if error or not data:
+        return None, error
+    vuln = (data.get("vulnerabilities") or [{}])[0] or {}
+    status = vuln.get("product_status") or {}
+    wontfix = {pid for r in vuln.get("remediations") or [] if isinstance(r, dict)
+               and (r.get("category") == "no_fix_planned" or "will not fix" in str(r.get("details", "")).lower())
+               for pid in r.get("product_ids") or []}
+    rules = {}
+    for key, state in (("known_not_affected", "not_affected"), ("known_affected", "affected"),
+                       ("first_fixed", "fixed"), ("fixed", "fixed"), ("recommended", "fixed")):
+        for pid in status.get(key) or []:
+            product, sep, rest = str(pid).partition(":")
+            release = suse_release(product) if sep else None
+            if not release or not rest:
+                continue
+            fixed = None
+            if state == "fixed":
+                parts = rest.rsplit("-", 2)
+                if len(parts) != 3 or not VERSION_LIKE.search(parts[1]):
+                    continue
+                rest, fixed = parts[0], f"{parts[1]}-{parts[2]}"
+            st = "wontfix" if state == "affected" and pid in wontfix else state
+            k = (release, rest)
+            old = rules.get(k)
+            # One state per release and package: a fix wins; between fixes, the lowest version
+            if (old is None or RULE_ORDER[st] < RULE_ORDER[old[2]]
+                    or (st == old[2] == "fixed" and versions.compare(fixed, old[3], "rpm") < 0)):
+                rules[k] = [release, rest, st, fixed]
+    notes = [n.get("text") for n in vuln.get("notes") or [] if isinstance(n, dict) and n.get("category") == "description"]
+    return {"rules": list(rules.values()), "description": (notes[0] if notes else "")[:4000]}, None
+
+
+def _fetch_amazon(opener, cve):
+    """Amazon Linux Security Center: state per platform; the fixed version comes from each advisory."""
+    data, error = _get_json(opener, AMAZON_CVE.format(cve))
+    if error or not data:
+        return None, error
+    rules, pages = [], 0
+    for p in data.get("affected_packages") or []:
+        if not isinstance(p, dict) or p.get("platform") not in AMAZON_PLATFORMS or not p.get("name"):
+            continue
+        status = str(p.get("status") or "").lower()
+        state = ("not_affected" if "not" in status and "affect" in status else "fixed" if status == "fixed"
+                 else "wontfix" if "no fix" in status or "won" in status else "unknown" if "investig" in status
+                 else "affected")
+        advisories = [a for a in p.get("advisories") or [] if isinstance(a, dict) and a.get("url")]
+        fixed = None
+        if state == "fixed":
+            for a in advisories[:2]:
+                if pages >= 6 or not str(a["url"]).startswith("https://alas.aws.amazon.com/"):
+                    break
+                pages += 1
+                page = _get_text(opener, a["url"], 3_000_000, 30)
+                # "src: openssh-8.7p1-8.amzn2023.0.11.src": the source package's version is the fixed one
+                m = re.search(r"\b" + re.escape(p["name"]) + r"-(\d[^\s<>-]*)-([^\s<>]+?)\.src\b", page)
+                if m:
+                    fixed = f"{m.group(1)}-{m.group(2)}"
+                    break
+            if not fixed:
+                state = "unknown"                       # fixed, but the version could not be read
+        rules.append([p["platform"], p["name"], state, fixed,
+                      ", ".join(a.get("id", "") for a in advisories)[:200], p.get("opt_in_repo") or ""])
+    return {"rules": rules, "description": str(data.get("description") or "")[:4000]}, None
+
+
+def _fetch_arch(opener, cve):
+    """Arch Linux security tracker: the CVE names its groups (AVG-…), each with the affected and fixed versions."""
+    data, error = _get_json(opener, ARCH_CVE.format(cve))
+    if error or not data:
+        return None, error
+    rules = []
+    for group in (data.get("groups") or [])[:6]:
+        if not re.match(r"^AVG-\d+$", str(group)):
+            continue
+        g, error = _get_json(opener, ARCH_GROUP.format(group))
+        if error:
+            return None, error
+        if not g:
+            continue
+        status = str(g.get("status") or "").lower()
+        state = ("fixed" if status == "fixed" and g.get("fixed") else "not_affected" if status == "not affected"
+                 else "unknown" if status == "unknown" else "affected")       # vulnerable, testing
+        for name in g.get("packages") or []:
+            rules.append([str(name), state, g.get("fixed") if state == "fixed" else None, str(group)])
+    return {"rules": rules, "description": str(data.get("description") or "")[:4000]}, None
 
 
 def _slim(source, data):
@@ -154,7 +320,7 @@ def download_kev(proxy=""):
         if isinstance(v, dict) and normalize(v.get("cveID")):
             catalog[v["cveID"].upper()] = {k: str(v.get(k) or "")[:500] for k in
                                            ("vulnerabilityName", "dateAdded", "dueDate", "requiredAction",
-                                            "knownRansomwareCampaignUse")}
+                                            "knownRansomwareCampaignUse", "vendorProject", "product")}
     return catalog, None
 
 
@@ -174,6 +340,9 @@ def cached(cve):
     data = json.loads(row["data"])
     if _failed(data.get("sources", {})):
         return None                    # a source failed last time: ask again instead of keeping the gap
+    families = inventory_families()
+    if any(f in families and s not in data.get("sources", {}) for s, f in ON_DEMAND.items()):
+        return None                    # a SUSE / Amazon / Arch server was added after this lookup
     data["fetched_at"] = row["fetched_at"]
     return data
 
@@ -220,6 +389,12 @@ def kev_info(cve):
         _KEV["catalog"] = json.loads(row["data"]) if row else None
         _KEV["fetched_at"] = row["fetched_at"] if row else None
     return (_KEV["catalog"] or {}).get(cve)
+
+
+def kev_catalog():
+    """The whole KEV catalog {cve: info}, or None before the first download."""
+    kev_info("CVE-0000-0000")
+    return _KEV.get("catalog")
 
 
 def kev_loaded():
@@ -361,6 +536,16 @@ def rules_of(fetched):
         rules += parse_osv(data("debian"), "Debian")
     if data("alpine"):
         rules += parse_osv(data("alpine"), "Alpine")
+    if data("suse"):
+        rules += [{"family": "suse", "release": rel, "package": pkg, "state": st, "fixed": fixed,
+                   "advisory": "", "via": "SUSE"} for rel, pkg, st, fixed in data("suse").get("rules") or []]
+    if data("amazon"):
+        rules += [{"family": "amazon", "release": rel, "package": pkg, "state": st, "fixed": fixed,
+                   "advisory": adv, "via": "Amazon Linux" + (f" ({repo})" if repo else "")}
+                  for rel, pkg, st, fixed, adv, repo in data("amazon").get("rules") or []]
+    if data("arch"):
+        rules += [{"family": "arch", "release": "", "package": pkg, "state": st, "fixed": fixed,
+                   "advisory": group, "via": "Arch Linux"} for pkg, st, fixed, group in data("arch").get("rules") or []]
     return rules
 
 
@@ -372,7 +557,8 @@ def info_of(fetched):
                 if (src.get(k) or {}).get("data")), None) or {}
     details = rh.get("details")
     description = (details[0] if isinstance(details, list) and details else details) or ub.get("description") \
-        or osv.get("details") or ""
+        or osv.get("details") or next((d for d in (((src.get(k) or {}).get("data") or {}).get("description")
+                                                   for k in ("suse", "amazon", "arch")) if d), "")
     notes = []
     if rh.get("statement"):
         notes.append(("Red Hat", "Statement", str(rh["statement"])))
@@ -417,30 +603,100 @@ def vendor_summary(fetched):
 
 # ---------- comparison with the inventory ----------
 
-def _family(os_id, os_name):
-    fam = FAMILY.get((os_id or "").lower())
+def _family(os_id, os_name, os_like=None):
+    """Family of the security data: rhel, ubuntu, debian, alpine, suse, amazon, arch; None = no per-CVE data
+    the app can read (Fedora, Gentoo...). Derivatives are recognised by ID_LIKE (os-release)."""
+    oid = (os_id or "").lower()
+    like = (os_like or "").lower().split()
+    if oid == "amzn":
+        return "amazon"                  # its ID_LIKE says "centos rhel fedora", but its packages are its own
+    if oid in SUSE_IDS or oid.startswith("opensuse") or "suse" in like:
+        return "suse"
+    if oid in ("arch", "archarm", "manjaro", "endeavouros", "artix") or "arch" in like:
+        return "arch"
+    if oid == "fedora":
+        return None
+    fam = FAMILY.get(oid)
     if fam:
         return fam
+    for token in like:                   # "ubuntu debian" (Pop!_OS): the closest one first
+        if token in ("ubuntu", "debian", "alpine"):
+            return token
+        if token in ("rhel", "centos"):
+            return "rhel"
     name = (os_name or "").lower()
     return next((f for key, f in NAME_FAMILY if key in name), None)
 
 
-def _release(family, version):
+def _release(family, version, os_id=None, os_base=None):
+    """(release, minor) in the terms of the family's data. A derivative uses the release it is built on."""
     v = str(version or "")
+    oid = (os_id or "").lower()
     if family == "rhel":
         parts = v.split(".")
         return parts[0], (parts[1] if len(parts) > 1 else None)
+    if family == "ubuntu":
+        if oid and oid != "ubuntu":
+            return UBUNTU_CODENAMES.get((os_base or "").lower()), None     # Mint 21.3 -> jammy -> 22.04
+        return v, None
     if family == "debian":
-        return v.split(".")[0], None
+        if oid and oid not in ("debian", "raspbian"):
+            return DEBIAN_CODENAMES.get((os_base or "").lower()), None
+        return v.split(".")[0] or DEBIAN_CODENAMES.get((os_base or "").lower()), None
     if family == "alpine":
         return ".".join(v.split(".")[:2]), None
+    if family == "suse":
+        if "tumbleweed" in oid or "slowroll" in oid:
+            return "tumbleweed", None
+        if oid.startswith("opensuse"):
+            return "leap " + v, None
+        if "micro" in oid:
+            return "micro " + v, None
+        return (v if "." in v else f"{v}.0"), None                       # SLES 15 SP5 = 15.5
+    if family == "amazon":
+        return next((k for k, n in AMAZON_PLATFORMS.items() if n == v), "amzn1" if v.startswith("20") else v), None
+    if family == "arch":
+        return "", None                                                   # rolling release
     return v, None
+
+
+def _release_chain(family, release):
+    """Releases whose data applies, best first: openSUSE Leap 15.3+ is built from the same packages as SLE 15."""
+    m = re.match(r"^leap (15)\.(\d+)$", release or "") if family == "suse" else None
+    if m and int(m.group(2)) >= 3:
+        return [release, f"{m.group(1)}.{m.group(2)}"]
+    return [release]
+
+
+def platform(os_id, os_name, os_ver, os_like=None, os_base=None):
+    """(family, release, minor) of a server or container."""
+    family = _family(os_id, os_name, os_like)
+    if not family:
+        return None, None, None
+    release, minor = _release(family, os_ver, os_id, os_base)
+    return family, release, minor
+
+
+def inventory_families():
+    """Families of the security data present in the inventory (servers and containers)."""
+    out = set()
+    for table in ("vms", "containers"):
+        for r in db.q(f"SELECT DISTINCT os_id, os_name, os_like FROM {table}"):
+            out.add(_family(r["os_id"], r["os_name"], r["os_like"]))
+    out.discard(None)
+    return out
 
 
 RULE_ORDER = {"fixed": 0, "affected": 1, "wontfix": 2, "not_affected": 3, "unknown": 4}
 # Kernel binaries: what counts is the kernel that is RUNNING, not older ones left installed
 KERNEL_BINARY = re.compile(r"^(linux-(image|modules|modules-extra|headers)(-unsigned)?-\d|kernel(-core|-modules"
-                           r"(-core|-extra)?|-rt(-core|-modules)?|-uek(-core|-modules)?)?$)")
+                           r"(-core|-extra)?|-rt(-core|-modules)?|-uek(-core|-modules)?"
+                           r"|-default(-base|-extra)?|-azure|-64kb|-preempt)?$)")      # last ones: SUSE flavours
+
+
+def _cmp_family(source):
+    """Version rules of a package source: rpm (and pacman, whose vercmp follows rpm) or dpkg."""
+    return "rpm" if source in ("rpm", "pacman") else "deb"
 
 
 def _index(rules):
@@ -451,7 +707,7 @@ def _index(rules):
 
 
 def _rule_for(idx, family, release, minor, package):
-    cands = idx.get((family, release, package), [])
+    cands = next((c for rel in _release_chain(family, release) for c in [idx.get((family, rel, package))] if c), [])
     if family == "rhel":
         # Extended Update Support stream of the same minor first, then the main stream
         exact = [r for r in cands if r.get("minor") and r["minor"] == minor]
@@ -486,7 +742,7 @@ APK_PRERELEASE = re.compile(r"_(alpha|beta|pre|rc)")
 def _state(rule, version, source):
     if not rule or rule["state"] == "unknown":
         return "no_data"
-    family = "rpm" if source == "rpm" else "deb"
+    family = _cmp_family(source)
     if source == "apk":
         # Alpine: 1.2.3_rc1 comes BEFORE 1.2.3; with dpkg rules "~rc1" sorts that way
         version = APK_PRERELEASE.sub(r"~\1", version or "")
@@ -545,7 +801,11 @@ def _runs(binary, version, running):
     if binary.startswith("linux-"):                       # Ubuntu/Debian: linux-image-5.15.0-203-generic
         return binary.endswith("-" + running)
     v = re.sub(r"^\d+:", "", version)                     # RHEL: 4.18.0-553.el8_10 vs 4.18.0-553.el8_10.x86_64
-    return running == v or running.startswith(v + ".")
+    if running == v or running.startswith(v + "."):
+        return True
+    # SUSE: uname 5.14.21-150500.55.39-default for kernel-default 5.14.21-150500.55.39.1
+    m = re.match(r"^(.+)-(default|azure|64kb|preempt|rt)$", running)
+    return bool(m) and binary.startswith("kernel-" + m.group(2)) and v.startswith(m.group(1) + ".")
 
 
 def evaluate(rules, vendor=None):
@@ -556,7 +816,11 @@ def evaluate(rules, vendor=None):
     out = _evaluate_distro(rules, vendor) if rules else []
     if vendor:
         done = {(g["vm_id"], g["container"], eol.product_for(g["package"])) for g in out}
-        out += _vendor_rows(vendor, done, {(r["family"], r["release"]) for r in rules})
+        extra = _vendor_rows(vendor, done, {(r["family"], r["release"]) for r in rules})
+        # A "No data" row of the distribution's data gives way to the vendor's verdict on the same packages
+        judged = {(g["vm_id"], g["container"], b) for g in extra if g["state"] != "no_data" for b in g["binaries"]}
+        out = [g for g in out if not (g["state"] == "no_data" and any((g["vm_id"], g["container"], b) in judged
+                                                                      for b in g["binaries"]))] + extra
     out.sort(key=lambda g: (STATES.index(g["state"]), g["server"] or "", g["container"] or ""))
     return out
 
@@ -569,7 +833,7 @@ def _canonical_src(src):
 
 # Source packages of a kernel: inside a container they never apply (it runs the host's kernel)
 KERNEL_SOURCE = re.compile(r"^(linux|kernel)(-(hwe|lts|aws|azure|gcp|oem|lowlatency|rt|uek|oracle|ibm|kvm|"
-                           r"raspi|realtime|nvidia|signed)[\w.+-]*)?$")
+                           r"raspi|realtime|nvidia|signed|default|64kb|preempt|zen|hardened)[\w.+-]*)?$")
 
 
 def _evaluate_distro(rules, vendor):
@@ -583,28 +847,32 @@ def _evaluate_distro(rules, vendor):
     signed = " OR p.src_name LIKE 'linux-signed%'" if any(n.startswith("linux") for n in names) else ""
     rows = db.q(f"""SELECT p.vm_id, p.name, p.version, p.source, p.container, p.src_name, p.vendor,
                           v.name vm_name, v.host, v.client, v.environment, v.os_id, v.os_name, v.os_version, v.kernel,
+                          v.os_like, v.os_base, c.os_like c_os_like, c.os_base c_os_base,
                           c.os_id c_os_id, c.os_name c_os_name, c.os_version c_os_version, c.image
                    FROM packages p JOIN vms v ON v.id=p.vm_id
                    LEFT JOIN containers c ON c.vm_id=p.vm_id AND c.name=p.container
-                   WHERE p.source IN ('rpm','deb','apk')
-                     AND (p.src_name IN ({ph}) OR (p.src_name IS NULL AND p.name IN ({ph})){signed})""",
+                   WHERE p.source IN ('rpm','deb','apk','pacman')
+                     AND (p.src_name IN ({ph}) OR ((p.src_name IS NULL OR p.source='pacman') AND p.name IN ({ph}))
+                          {signed})""",
                 (*names, *names))
     groups = {}
     for r in rows:
         in_ct = r["container"] is not None
         is_kernel = bool(KERNEL_BINARY.match(r["name"]))
         package = _canonical_src(r["src_name"] or r["name"])
+        if r["source"] == "pacman" and package not in wanted:
+            package = r["name"]         # Arch's tracker names the package, not always its base
         if package not in wanted:
             continue
         if in_ct and (is_kernel or KERNEL_SOURCE.match(package)):
             continue                    # a container has no kernel of its own: it runs the host's
-        os_id, os_name, os_ver = ((r["c_os_id"], r["c_os_name"], r["c_os_version"]) if in_ct
-                                  else (r["os_id"], r["os_name"], r["os_version"]))
-        family = _family(os_id, os_name)
-        release, minor = _release(family, os_ver) if family else (None, None)
+        os_id, os_name, os_ver, os_like, os_base = (
+            (r["c_os_id"], r["c_os_name"], r["c_os_version"], r["c_os_like"], r["c_os_base"]) if in_ct
+            else (r["os_id"], r["os_name"], r["os_version"], r["os_like"], r["os_base"]))
+        family, release, minor = platform(os_id, os_name, os_ver, os_like, os_base)
         rule = _rule_for(idx, family, release, minor, package) if family else None
-        if not rule and (family, release) in covered and not (is_kernel and not in_ct
-                                                               and _runs(r["name"], r["version"], r["kernel"])):
+        if not rule and any((family, rel) in covered for rel in _release_chain(family, release)) \
+                and not (is_kernel and not in_ct and _runs(r["name"], r["version"], r["kernel"])):
             continue        # the vendor covers this OS version but names other packages: this one is not involved
         g = groups.setdefault((r["vm_id"], r["container"], package), {
             "vm_id": r["vm_id"], "server": r["vm_name"], "host": r["host"], "client": r["client"],
@@ -668,7 +936,7 @@ def _evaluate_distro(rules, vendor):
             st = _state(rule, version, source)
             if worst is None or STATES.index(st) < STATES.index(worst[0]):
                 worst = (st, version, source)
-        fixed = (_fixed_for(rule, worst[1], "rpm" if worst[2] == "rpm" else "deb")
+        fixed = (_fixed_for(rule, worst[1], _cmp_family(worst[2]))
                  if rule and rule["state"] == "fixed" else None)
         g.update(state=worst[0], installed=worst[1], binaries=sorted({i[0] for i in items}), note=note,
                  fixed=fixed, advisory=rule["advisory"] if rule else "", via=rule["via"] if rule else "")
@@ -908,6 +1176,7 @@ def _row(r0, container, os_name, os_ver, package, binaries, installed, state, fi
 
 ROW_COLUMNS = """p.vm_id, p.name, p.version, p.source, p.container, p.vendor, p.path, p.owner,
                  v.name vm_name, v.host, v.client, v.environment, v.os_id, v.os_name, v.os_version,
+                 v.os_like, v.os_base, c.os_like c_os_like, c.os_base c_os_base, p.src_name,
                  c.os_id c_os_id, c.os_name c_os_name, c.os_version c_os_version, c.image
                  FROM packages p JOIN vms v ON v.id=p.vm_id
                  LEFT JOIN containers c ON c.vm_id=p.vm_id AND c.name=p.container"""
@@ -915,8 +1184,66 @@ ROW_COLUMNS = """p.vm_id, p.name, p.version, p.source, p.container, p.vendor, p.
 
 def _os_of(r):
     if r["container"] is not None:
-        return r["c_os_id"], r["c_os_name"], r["c_os_version"]
-    return r["os_id"], r["os_name"], r["os_version"]
+        return r["c_os_id"], r["c_os_name"], r["c_os_version"], r["c_os_like"], r["c_os_base"]
+    return r["os_id"], r["os_name"], r["os_version"], r["os_like"], r["os_base"]
+
+
+NO_DATA_NOTE = ("this distribution publishes no data per CVE: compared with the software vendor's versions "
+                "(a fix backported by the distribution would not show)")
+
+
+ARCH_NOTE = ("Arch Linux has no record of this CVE: compared with the software vendor's versions (Arch follows "
+             "them closely)")
+
+
+def _nodata_rows(entries, skip, rolling=()):
+    """Distribution packages on servers / containers whose distribution publishes no per-CVE data (Fedora,
+    Gentoo, openEuler...), matched by name with the software vendor's product (CVE.org name or NVD CPE product).
+    rolling: families of rolling distributions without a record of this CVE (Arch), treated the same way."""
+    notes = {}
+    for r in db.q("SELECT id, os_id, os_name, os_like FROM vms"):
+        fam = _family(r["os_id"], r["os_name"], r["os_like"])
+        if not fam or fam in rolling:
+            notes[(r["id"], None)] = ARCH_NOTE if fam == "arch" else NO_DATA_NOTE
+    for r in db.q("SELECT vm_id, name, os_id, os_name, os_like FROM containers"):
+        fam = _family(r["os_id"], r["os_name"], r["os_like"])
+        if not fam or fam in rolling:
+            notes[(r["vm_id"], r["name"])] = ARCH_NOTE if fam == "arch" else NO_DATA_NOTE
+    hosts = set(notes)
+    if not hosts:
+        return []
+    wanted = {}
+    for e in entries:
+        if e["via"] != "NVD" and _norm(e["product"]):
+            wanted.setdefault(_norm(QUALIFIERS.sub("", str(e["product"]).lower())), set())
+        for c in e["cpe"]:
+            wanted.setdefault(_norm(c.split(":")[-1]), set()).add(c)
+    wanted.pop("", None)
+    if not wanted:
+        return []
+    vm_ids = sorted({h[0] for h in hosts})
+    groups = {}
+    for r in db.q(f"SELECT {ROW_COLUMNS} WHERE p.source IN ('rpm','deb','apk','pacman') "
+                  f"AND p.vm_id IN ({','.join('?' * len(vm_ids))})", vm_ids):
+        if (r["vm_id"], r["container"]) not in hosts or (r["vm_id"], r["container"], r["name"]) in skip:
+            continue
+        if r["container"] is not None and KERNEL_BINARY.match(r["name"]):
+            continue
+        key = _norm(r["src_name"] or r["name"])
+        if key in wanted:
+            groups.setdefault((r["vm_id"], r["container"], key), []).append(r)
+    out = []
+    for (vm_id, container, key), packages in groups.items():
+        r0 = packages[0]
+        subject = {"cpe": wanted[key], "names": {key}}
+        verdict = vendor_verdict(entries, None, r0["version"], subject=subject)
+        if not verdict:
+            continue
+        os_id, os_name, os_ver, *_ = _os_of(r0)
+        out.append(_row(r0, container, os_name, os_ver, r0["src_name"] or r0["name"],
+                        sorted({i["name"] for i in packages}), r0["version"], verdict[0], verdict[1], verdict[2],
+                        notes[(vm_id, container)]))
+    return out
 
 
 def _vendor_rows(entries, done, covered=()):
@@ -925,27 +1252,37 @@ def _vendor_rows(entries, done, covered=()):
     - distribution packages of those products when the distribution has published nothing yet: "No data";
     - every copy of a program found by the version probes that no package installed (installed by hand,
       compiled into a container image, bundled inside an application), with its path."""
-    out = []
+    out, nodata_done = [], set()
+    rolling = {"arch"} - {f for f, _ in covered}         # Arch without a record of this CVE
     products = eol._index().get("__products__") or {}
     targets = {p for p in products if any(_matches_product(e, p) for e in entries)}
-    names = [r["name"] for r in db.q("SELECT DISTINCT name FROM packages WHERE source IN ('rpm','deb','apk')")
+    names = [r["name"] for r in db.q("SELECT DISTINCT name FROM packages WHERE source IN ('rpm','deb','apk','pacman')")
              if eol.product_for(r["name"]) in targets] if targets else []
     if names:
         groups = {}
-        for r in db.q(f"SELECT {ROW_COLUMNS} WHERE p.source IN ('rpm','deb','apk') "
+        for r in db.q(f"SELECT {ROW_COLUMNS} WHERE p.source IN ('rpm','deb','apk','pacman') "
                       f"AND p.name IN ({','.join('?' * len(names))})", names):
             groups.setdefault((r["vm_id"], r["container"], eol.product_for(r["name"])), []).append(r)
         for (vm_id, container, product), packages in groups.items():
             if (vm_id, container, product) in done:
                 continue
             r0 = packages[0]
-            os_id, os_name, os_ver = _os_of(r0)
+            os_id, os_name, os_ver, os_like, os_base = _os_of(r0)
             label = eol.product_info(product)["label"]
             third = [i for i in packages if eol.third_party(os_id, i) is True]
             if not third:
-                family = _family(os_id, os_name)
-                release = _release(family, os_ver)[0] if family else None
-                if (family, release) not in covered:
+                family, release, _ = platform(os_id, os_name, os_ver, os_like, os_base)
+                if not family or family in rolling:
+                    # No per-CVE data from this distribution (Fedora, Gentoo...): its packages follow the
+                    # project's numbering closely, so the software vendor's versions are used instead
+                    verdict = vendor_verdict(entries, product, r0["version"])
+                    if verdict:
+                        out.append(_row(r0, container, os_name, os_ver, label, sorted({i["name"] for i in packages}),
+                                        r0["version"], verdict[0], verdict[1], verdict[2],
+                                        ARCH_NOTE if family == "arch" else NO_DATA_NOTE))
+                        nodata_done |= {(vm_id, container, i["name"]) for i in packages}
+                    continue
+                if not any((family, rel) in covered for rel in _release_chain(family, release)):
                     # The vendor names this product but the distribution has published nothing yet for this
                     # OS version: shown as "No data" instead of leaving the server out of the result
                     out.append(_row(r0, container, os_name, os_ver, label, sorted({i["name"] for i in packages}),
@@ -958,12 +1295,14 @@ def _vendor_rows(entries, done, covered=()):
                                 third[0]["version"], verdict[0], verdict[1], verdict[2],
                                 f"built by {third[0]['vendor']}"))
 
+    out += _nodata_rows(entries, nodata_done, rolling)
+
     # Version probes: every copy, judged only when no package installed that very file
     cpes = {r["name"]: r["cpe"] for r in db.q("SELECT name, cpe FROM probes")}
     probe_rows = db.q(f"SELECT {ROW_COLUMNS} WHERE p.source='probe'")
     installed = {}
     if any(r["owner"] is None for r in probe_rows):          # scans from before the owner was recorded
-        for r in db.q("SELECT vm_id, container, name FROM packages WHERE source IN ('rpm','deb','apk')"):
+        for r in db.q("SELECT vm_id, container, name FROM packages WHERE source IN ('rpm','deb','apk','pacman')"):
             installed.setdefault((r["vm_id"], r["container"]), set()).add(r["name"])
     subjects = {}
     for r in probe_rows:
@@ -984,7 +1323,7 @@ def _vendor_rows(entries, done, covered=()):
         verdict = vendor_verdict(entries, product, r["version"], subject=subject, java=java)
         if not verdict:
             continue
-        os_id, os_name, os_ver = _os_of(r)
+        os_id, os_name, os_ver, *_ = _os_of(r)
         where = r["path"] or "found by running the program"
         maker = f" · {r['vendor']}" if r["vendor"] else ""
         estimate = " (estimated with Oracle Java SE versions)" if java and (r["vendor"] or "").startswith("OpenJDK") else ""
@@ -993,7 +1332,8 @@ def _vendor_rows(entries, done, covered=()):
                         f"installed outside the package manager: {where}{estimate}"))
     return out
 
-SOURCE_FAMILY = {"redhat": "rhel", "ubuntu": "ubuntu", "debian": "debian", "alpine": "alpine"}
+SOURCE_FAMILY = {"redhat": "rhel", "ubuntu": "ubuntu", "debian": "debian", "alpine": "alpine", "suse": "suse",
+                 "amazon": "amazon", "arch": "arch"}
 
 
 def unevaluated(fetched):
@@ -1004,11 +1344,11 @@ def unevaluated(fetched):
     if not failed:
         return []
     counts = {}
-    for r in db.q("SELECT os_id, os_name FROM vms WHERE last_ok_at IS NOT NULL"):
-        f = _family(r["os_id"], r["os_name"])
+    for r in db.q("SELECT os_id, os_name, os_like FROM vms WHERE last_ok_at IS NOT NULL"):
+        f = _family(r["os_id"], r["os_name"], r["os_like"])
         counts[f] = counts.get(f, 0) + 1
-    for r in db.q("SELECT os_id, os_name FROM containers WHERE pkg_count IS NOT NULL"):
-        f = _family(r["os_id"], r["os_name"])
+    for r in db.q("SELECT os_id, os_name, os_like FROM containers WHERE pkg_count IS NOT NULL"):
+        f = _family(r["os_id"], r["os_name"], r["os_like"])
         counts[f] = counts.get(f, 0) + 1
     return [(name, counts.get(family, 0)) for name, family in failed if counts.get(family)]
 

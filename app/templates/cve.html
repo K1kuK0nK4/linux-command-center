@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{% from "_kev.html" import epss_badge %}
 {% block content %}
 <h1>CVE lookup</h1>
 <div class="tabs big" style="margin-bottom:16px">
   <a href="/cve" class="active">Lookup</a>
   <a href="/cve/watch">Followed CVEs{% if watch_count() %}<span class="tab-count">{{ watch_count() }}</span>{% endif %}</a>
+  <a href="/cve/kev">Exploited (KEV){% if kev_count() %}<span class="tab-count">{{ kev_count() }}</span>{% endif %}</a>
 </div>
 <div class="card">
 <form method="get" autocomplete="off" class="filters" style="margin:0">
@@ -21,7 +23,10 @@
   <h2 style="margin-top:0">{{ cve_id }}
     {% if info.severity %}<span class="badge b-warn">{{ info.severity }}</span>{% endif %}
     {% if info.cvss %}<span class="badge b-muted">CVSS {{ info.cvss }}</span>{% endif %}
-    {% if kev %}<span class="badge b-bad" title="CISA Known Exploited Vulnerabilities">Actively exploited (CISA KEV)</span>{% endif %}</h2>
+    {% if kev %}<span class="badge b-bad" title="CISA Known Exploited Vulnerabilities">Actively exploited (CISA KEV)</span>{% endif %}
+    {% if epss %}<span class="small" style="font-weight:normal">EPSS {{ epss_badge(epss) }}</span>{% endif %}</h2>
+  {% if epss %}<p class="small muted" style="margin-top:0">EPSS: {{ '%.1f'|format(epss.score * 100) }}% probability of being exploited in the next 30 days
+    (higher than {{ '%.0f'|format(epss.percentile * 100) }}% of all CVEs), according to FIRST.org.</p>{% endif %}
   {% if info.description %}<p class="small" style="white-space:pre-wrap">{{ info.description|truncate(900) }}</p>{% endif %}
   {% if kev %}<div class="alert bad small">In the CISA KEV catalog since <b>{{ kev.dateAdded }}</b>{% if kev.knownRansomwareCampaignUse == 'Known' %} · <b>used in ransomware campaigns</b>{% endif %}.
     {% if kev.requiredAction %}<div style="margin-top:4px">{{ kev.requiredAction }}</div>{% endif %}</div>
