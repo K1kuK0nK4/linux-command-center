@@ -299,7 +299,7 @@ async function startScan(payload) {
 let scanWatcher = null;
 function watchScans() {
   if (scanWatcher) return;
-  const box = document.getElementById("scan-status");
+  // The progress itself is shown once, in the "In progress" bar at the top (refreshActivity)
   scanWatcher = setInterval(async () => {
     const r = await api("/api/scan/status");
     const ids = Object.keys(r.running);
@@ -307,7 +307,6 @@ function watchScans() {
       const st = r.running[el.dataset.scanVm];
       if (st) el.innerHTML = `<span class="spin"></span> ${st === "queued" ? t("queued") : t("scanning")}`;
     });
-    if (box) box.innerHTML = ids.length ? `<span class="spin"></span> ${t("Scanning {n} server(s)...", { n: ids.length })}` : "";
     if (!ids.length) { clearInterval(scanWatcher); scanWatcher = null; location.reload(); }
   }, 2000);
 }
