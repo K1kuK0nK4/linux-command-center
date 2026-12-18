@@ -23,8 +23,11 @@ document.querySelectorAll("input[data-filter]").forEach((inp) => {
   inp.addEventListener("input", () => {
     const q = inp.value.toLowerCase();
     table.querySelectorAll("tbody tr").forEach((tr) => {
-      tr.style.display = tr.textContent.toLowerCase().includes(q) ? "" : "none";
+      const hit = tr.textContent.toLowerCase().includes(q);
+      if (table.repage) tr.dataset.out = hit ? "" : "1";    // paged table: the pages are recalculated
+      else tr.style.display = hit ? "" : "none";
     });
+    if (table.repage) { table.currentPage = 0; table.repage(); }
   });
 });
 
@@ -40,18 +43,19 @@ document.querySelectorAll("th.sortable").forEach((th) => {
     const val = (r) => r.cells[idx].dataset.sort ?? r.cells[idx].textContent.trim();
     rows.sort((a, b) => {
       const x = val(a), y = val(b);
-      const nx = parseFloat(x), ny = parseFloat(y);
-      const c = !isNaN(nx) && !isNaN(ny) ? nx - ny : x.localeCompare(y, "es", { numeric: true });
+      // Plain numbers as numbers; dates, versions (5.14.0 > 5.4.0) and IPs piece by piece
+      const num = /^-?\d+(\.\d+)?$/;
+      const c = num.test(x) && num.test(y) ? parseFloat(x) - parseFloat(y) : x.localeCompare(y, "es", { numeric: true });
       return asc ? c : -c;
     });
     rows.forEach((r) => table.tBodies[0].appendChild(r));
-    if (table.repage) table.repage();   // paginated tables go back to page 1 with the new order
+    if (table.repage) { table.currentPage = 0; table.repage(); }   // paginated tables go back to page 1 with the new order
   });
 });
 
 // Pager "‹ Previous · 2 / 5 · Next ›" in the element `pager`; showPage(i) is called with the page to show.
-function pagerControls(pager, pages, showPage) {
-  let page = 0;
+function pagerControls(pager, pages, showPage, start = 0) {
+  let page = Math.max(0, Math.min(pages - 1, start));
   const go = (p) => {
     page = Math.max(0, Math.min(pages - 1, p));
     showPage(page);
@@ -64,7 +68,7 @@ function pagerControls(pager, pages, showPage) {
                     `<button type="button" class="pg-next">${t("Next")} ›</button>`;
   pager.querySelector(".pg-prev").onclick = () => go(page - 1);
   pager.querySelector(".pg-next").onclick = () => go(page + 1);
-  go(0);
+  go(page);
 }
 
 // Paginated tables and lists: <table class="paged" data-page-size="8"> (or <ul class="paged">) followed by
@@ -105,9 +109,10 @@ function paginate(el) {
       for (let i = 0; i < rows.length; i += size) pages.push(rows.slice(i, i + size));
     }
     pagerControls(pager, pages.length, (page) => {
+      el.currentPage = page;                       // kept when the list is rebuilt (e.g. a run still going)
       const shown = new Set(pages[page] || []);
       rows.forEach((r) => { r.hidden = !shown.has(r); });
-    });
+    }, el.currentPage || 0);
   })();
 }
 document.querySelectorAll("table.paged, ul.paged").forEach((el) => { if (!("pageFit" in el.dataset)) paginate(el); });

@@ -20,7 +20,8 @@
   <button onclick="toggleAll(true)">Expand all</button>
   <button onclick="toggleAll(false)">Collapse all</button>
 </div>
-<div id="results"></div>
+<div id="results" data-page-size="25"></div>
+<div class="pager"></div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -31,41 +32,72 @@
     const r = await api("/api/jobs/{{ job.id }}/cancel", {});
     if (r.error) alert(t(r.error));
   }
-  const open = new Set();
-  function toggleAll(state) { document.querySelectorAll("details.res").forEach((d) => { d.open = state; }); }
-  let data = [];
-  function render() {
-    const q = document.getElementById("out-filter").value.toLowerCase(), st = document.getElementById("st-filter").value;
-    document.querySelectorAll("details.res[open]").forEach((d) => open.add(d.dataset.vm));
-    document.querySelectorAll("details.res:not([open])").forEach((d) => open.delete(d.dataset.vm));
-    const html = data.filter((r) => (!st || r.status === st) &&
-        (!q || `${r.vm_name} ${r.host} ${r.stdout} ${r.stderr}`.toLowerCase().includes(q)))
-      .map((r) => {
-        // The application generates connection errors, so they are translated; command output is not
-        if (r.status === "error" && r.stderr) r.stderr = t(r.stderr);
-        const first = (r.stdout || r.stderr || "").split("\n")[0].slice(0, 120);
-        return `<details class="res" data-vm="${r.vm_id}" ${open.has(String(r.vm_id)) ? "open" : ""}>
-          <summary><span class="badge ${r.status === "running" ? "" : "st "}${BADGE[r.status] || "b-muted"}">${r.status === "running" ? '<span class="spin"></span> ' : ""}${esc(t(r.status))}${r.exit_code != null && r.status !== "ok" ? " (" + r.exit_code + ")" : ""}</span>
-            <b>${esc(r.vm_name)}</b> <span class="muted small mono">${esc(r.host)}</span> <span class="muted small">${esc(r.client)}</span>
-            <span class="muted small mono" style="margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%">${esc(first)}</span></summary>
-          <div class="body">${r.stdout ? `<pre class="out">${esc(r.stdout)}</pre>` : ""}${r.stderr ? `<pre class="out bad">${esc(r.stderr)}</pre>` : ""}
-            ${!r.stdout && !r.stderr && r.finished_at ? '<span class="muted small">' + t("(no output)") + '</span>' : ""}</div></details>`;
-      }).join("");
-    document.getElementById("results").innerHTML = html || '<p class="muted">' + t("No results with that filter.") + '</p>';
+  // While the run goes on, only a light status is polled; the full output of a server is loaded when its
+  // row is expanded (with many servers and long outputs, polling everything would be tens of MB)
+  const open = new Set(), outputs = {};
+  let data = [], total = 0, lastSig = "", filterTimer;
+  const resultsEl = document.getElementById("results");
+  function toggleAll(state) {
+    resultsEl.querySelectorAll("details.res").forEach((d) => {
+      if (d.hidden) return;                        // only the servers of the page shown
+      d.open = state;
+      if (state) loadOutput(d);
+    });
   }
-  async function poll() {
-    const r = await api("/api/jobs/{{ job.id }}");
+  function body(r) {
+    const o = outputs[r.vm_id];
+    if (!o) return '<span class="muted small">' + t("Loading…") + "</span>";
+    const err = r.status === "error" && o.stderr ? t(o.stderr) : o.stderr;   // connection errors are the app's own text
+    return (o.stdout ? `<pre class="out">${esc(o.stdout)}</pre>` : "") + (err ? `<pre class="out bad">${esc(err)}</pre>` : "") +
+      (!o.stdout && !o.stderr && r.finished_at ? '<span class="muted small">' + t("(no output)") + "</span>" : "");
+  }
+  async function loadOutput(d) {
+    const vm = d.dataset.vm, r = data.find((x) => String(x.vm_id) === vm);
+    if (!r) return;
+    const cached = outputs[vm];
+    if (!cached || cached.finished_at !== r.finished_at) {
+      outputs[vm] = await api(`/api/jobs/{{ job.id }}/output/${vm}`);
+    }
+    d.querySelector(".body").innerHTML = body(r);
+  }
+  function render() {
+    const st = document.getElementById("st-filter").value;
+    resultsEl.querySelectorAll("details.res[open]").forEach((d) => open.add(d.dataset.vm));
+    resultsEl.querySelectorAll("details.res:not([open])").forEach((d) => open.delete(d.dataset.vm));
+    const rows = data.filter((r) => !st || r.status === st);
+    resultsEl.innerHTML = rows.map((r) => {
+      const first = (r.status === "error" ? t(r.first || "") : (r.first || "")).split("\n")[0].slice(0, 120);
+      return `<details class="res" data-vm="${r.vm_id}" ${open.has(String(r.vm_id)) ? "open" : ""}>
+        <summary><span class="badge ${r.status === "running" ? "" : "st "}${BADGE[r.status] || "b-muted"}">${r.status === "running" ? '<span class="spin"></span> ' : ""}${esc(t(r.status))}${r.exit_code != null && r.status !== "ok" ? " (" + r.exit_code + ")" : ""}</span>
+          <b>${esc(r.vm_name)}</b> <span class="muted small mono">${esc(r.host)}</span> <span class="muted small">${esc(r.client)}</span>
+          <span class="muted small mono" style="margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%">${esc(first)}</span></summary>
+        <div class="body">${open.has(String(r.vm_id)) ? body(r) : ""}</div></details>`;
+    }).join("") || '<p class="muted">' + t("No results with that filter.") + "</p>";
+    resultsEl.querySelectorAll("details.res").forEach((d) => {
+      d.addEventListener("toggle", () => { if (d.open) loadOutput(d); });
+      if (d.open) loadOutput(d);
+    });
+    paginate(resultsEl);
+  }
+  async function poll(force) {
+    const q = document.getElementById("out-filter").value.trim();
+    const r = await api("/api/jobs/{{ job.id }}?q=" + encodeURIComponent(q));
     data = r.results;
+    total = r.total;
     const done = data.filter((x) => !["pending", "running"].includes(x.status)).length;
     const c = (s) => data.filter((x) => x.status === s).length;
     document.getElementById("progress").innerHTML = (r.finished ? "" : '<span class="spin"></span> ') +
+      (q ? t("{a} of {b} servers match", { a: data.length, b: total }) + " · " : "") +
       `${t("{a}/{b} finished", { a: done, b: data.length })} · <span class="bad">${t("{n} error", { n: c("error") })}</span> · <span class="warn">${t("{n} failed", { n: c("failed") })}</span> · ${t("{n} ok", { n: c("ok") })}`;
-    render();
+    const sig = JSON.stringify(data.map((x) => [x.vm_id, x.status, x.exit_code, x.finished_at, x.size]));
+    if (force || sig !== lastSig) { lastSig = sig; render(); }     // nothing changed: the page is left as it is
     document.getElementById("cancel-btn").hidden = r.finished;
-    if (!r.finished) setTimeout(poll, 1500);
+    if (!r.finished && !force) setTimeout(poll, 1500);
   }
-  document.getElementById("out-filter").addEventListener("input", render);
-  document.getElementById("st-filter").addEventListener("change", render);
-  poll();
-</script>
+  document.getElementById("out-filter").addEventListener("input", () => {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => { resultsEl.currentPage = 0; poll(true); }, 350);   // searched in the server
+  });
+  document.getElementById("st-filter").addEventListener("change", () => { resultsEl.currentPage = 0; render(); });
+  poll();</script>
 {% endblock %}

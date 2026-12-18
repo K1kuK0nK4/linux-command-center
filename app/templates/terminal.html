@@ -168,8 +168,8 @@
       e.preventDefault();
       const f = authForm.elements;
       const auth = { username: f.username ? f.username.value.trim() : "", password: f.password ? f.password.value : "",
-                     sudo_password: f.sudo_password ? f.sudo_password.value : "", remember: f.remember ? f.remember.checked : false,
-                     master_password: f.master_password ? f.master_password.value : "" };
+                     sudo_password: f.sudo_password ? f.sudo_password.value : "", remember: f.remember ? f.remember.checked : false };
+      if (f.master_password) auth.master_password = f.master_password.value;   // only when the page asked for it
       document.getElementById("auth").remove();
       connect(auth);
     });

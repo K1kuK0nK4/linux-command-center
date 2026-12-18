@@ -93,8 +93,10 @@ def record(cve_id, results, failed):
         msg = "Sources that did not answer: " + ", ".join(cve.SOURCE_NAMES.get(f, f) for f in failed)
         with db.tx() as c:
             c.execute("UPDATE cve_watch SET checked_at=?, last_error=? WHERE cve=?", (ts, msg, cve_id))
-            c.execute("INSERT INTO cve_watch_events(cve, at, kind, detail) VALUES(?,?,?,?)",
-                      (cve_id, ts, "check_failed", msg))
+            # Retried every hour while a source is down: the same failure is recorded once, not every hour
+            if w["last_error"] != msg:
+                c.execute("INSERT INTO cve_watch_events(cve, at, kind, detail) VALUES(?,?,?,?)",
+                          (cve_id, ts, "check_failed", msg))
         return [("check_failed", msg)]
     new = snapshot(results)
     old = json.loads(w["snapshot"]) if w["snapshot"] else None
@@ -126,7 +128,7 @@ def events(cve_id=None, limit=50, since_days=None):
         where.append("cve=?")
         args.append(cve_id)
     if since_days:
-        where.append("at >= datetime('now','localtime',?)")
+        where.append("at >= datetime(lnow(),?)")
         args.append(f"-{int(since_days)} days")
     sql = "SELECT * FROM cve_watch_events" + (" WHERE " + " AND ".join(where) if where else "") + \
           " ORDER BY at DESC, id DESC LIMIT ?"
@@ -137,7 +139,9 @@ def overview():
     """Followed CVEs with their current and first counts of affected servers."""
     out = []
     for w in db.q("SELECT * FROM cve_watch ORDER BY added_at DESC"):
-        hist = db.q("SELECT counts FROM cve_watch_history WHERE cve=? ORDER BY checked_at", (w["cve"],))
+        # Only the first and the latest check are needed (not the whole history, which grows every day)
+        hist = [r for r in (db.q1(f"SELECT counts FROM cve_watch_history WHERE cve=? ORDER BY checked_at {o}, id {o} LIMIT 1",
+                                  (w["cve"],)) for o in ("ASC", "DESC")) if r]
         first = json.loads(hist[0]["counts"]) if hist else {}
         last = json.loads(hist[-1]["counts"]) if hist else {}
         bad = lambda c: sum(c.get(s, 0) for s in cve.BAD_STATES)

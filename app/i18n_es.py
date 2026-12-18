@@ -1309,3 +1309,29 @@ ES.update({
     "Running on": "En ejecución en",
     "Nothing found.": "No se ha encontrado nada."
 })
+
+# Unmanaged software: ignore
+ES.update({
+    "Ignore": "Ignorar",
+    "Show again": "Volver a mostrar",
+    "Show ignored ({n})": "Ver ignoradas ({n})",
+    "← Back to pending ({n})": "← Volver a pendientes ({n})",
+    "Reviewed and not worth following: hide it on every server": "Revisado y no merece seguimiento: ocultarlo en todos los servidores",
+    "Applications marked as reviewed and not worth following: they are hidden from the list and from each server. They come back with": "Aplicaciones marcadas como revisadas y sin interés: se ocultan de la lista y de cada servidor. Vuelven con",
+    "Nothing ignored.": "No hay nada ignorado.",
+    "Nothing pending.": "No hay nada pendiente.",
+    "{n} ignored:": "{n} ignoradas:",
+    "see them": "verlas",
+    "Unmanaged software reviewed": "Software no gestionado revisado",
+    "Loading…": "Cargando…",
+    "Showing the latest {a} of {b} changes.": "Se muestran los últimos {a} de {b} cambios.",
+    "{a} of {b} servers match": "{a} de {b} servidores coinciden",
+    "Version detections": "Detecciones de versión",
+    "Ignored software": "Software ignorado",
+    "Name and IP/hostname are required": "El nombre y la IP/hostname son obligatorios",
+    "Version detections, followed CVEs and ignored software": "Detecciones de versión, CVE seguidos y software ignorado",
+    "Settings (concurrency, automatic scan, appearance, dashboard layout)": "Ajustes (concurrencia, escaneo automático, apariencia, orden del panel)",
+    "Scans, runs or terminals are in progress: wait until they finish (or close them) and restore again.": "Hay escaneos, ejecuciones o terminales en curso: espera a que terminen (o ciérralos) y vuelve a restaurar.",
+    "The master password confirmation expired: reload the page to enter it.": "La confirmación de la contraseña maestra ha caducado: recarga la página para introducirla.",
+    "The command is too long (more than 20,000 characters): copy a script to the servers instead": "El comando es demasiado largo (más de 20.000 caracteres): copia un script a los servidores en su lugar"
+})

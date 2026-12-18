@@ -106,6 +106,7 @@ AUDIT_ACTIONS = {
     "terminal_peligroso_confirmado": "Dangerous command confirmed (terminal)",
     "cve_consulta": "CVE lookup",
     "cve_seguimiento": "Followed CVE",
+    "software_ignorado": "Unmanaged software reviewed",
     "comando_masivo": "Remote execution", "comando_peligroso_confirmado": "Dangerous command confirmed",
     "ejecucion_cancelada": "Run cancelled", "ficheros_root": "Files as root",
     "comando_guardado": "Command saved", "comando_eliminado": "Command deleted",
@@ -129,8 +130,8 @@ templates.env.globals["_"] = i18n._
 templates.env.globals["get_lang"] = i18n.get_lang
 templates.env.globals["js_i18n_src"] = i18n.js_src   # URL of the cached dictionary for the browser
 # Number of applications installed outside the packages, shown on the "Unmanaged software" tab
-templates.env.globals["unmanaged_apps"] = lambda: len({unmanaged_app(r["path"]) for r in db.q("SELECT path FROM unmanaged")}) \
-    if vault.initialized else 0
+templates.env.globals["unmanaged_apps"] = lambda: len({unmanaged_app(r["path"]) for r in db.q("SELECT DISTINCT path FROM unmanaged")}
+                                                       - ignored_apps()) if vault.initialized else 0
 # Number of followed CVEs, shown next to its menu entry (a single cheap count)
 templates.env.globals["watch_count"] = lambda: db.q1("SELECT COUNT(*) n FROM cve_watch")["n"] if vault.initialized else 0
 templates.env.globals["auth_need"] = lambda vm: ssh.needs(vm)
@@ -322,6 +323,13 @@ def lock_all(reason):
     sessions.clear()
     vault.lock()
     ssh.session_auth.clear()
+    # Open terminals are closed too: a locked app must not leave a usable shell behind
+    for t in list(terminal.ACTIVE.values()):
+        try:
+            t["conn"].close()
+        except Exception:
+            pass
+    terminal.ACTIVE.clear()
     db.audit("bloqueo", reason)
 
 
@@ -531,8 +539,8 @@ async def dashboard(request: Request):
     stats = db.q1("""SELECT
         SUM(last_scan_status='ok') ok, SUM(last_scan_status='error') err, SUM(last_ok_at IS NULL) never,
         SUM(reboot_required=1) reboot, SUM(pending_security>0) sec,
-        SUM(last_pkg_update IS NOT NULL AND last_pkg_update < datetime('now','localtime','-30 days')) stale_upd,
-        SUM(last_ok_at IS NULL OR last_ok_at < datetime('now','localtime','-7 days')) stale_scan
+        SUM(last_pkg_update IS NOT NULL AND last_pkg_update < datetime(lnow(),'-30 days')) stale_upd,
+        SUM(last_ok_at IS NULL OR last_ok_at < datetime(lnow(),'-7 days')) stale_scan
         FROM vms""")
     clients = db.q("""SELECT COALESCE(client,'') c, COUNT(*) n, SUM(last_scan_status='error') err, MAX(last_ok_at) last_ok
                       FROM vms GROUP BY 1 ORDER BY n DESC""")
@@ -602,7 +610,7 @@ MULTI_FILTERS = ("client", "environment", "tag", "os_family", "os_name", "os", "
                  "status", "containers", "support", "origin", "state")
 
 # Chart buckets (clicking a bar opens the inventory filtered by that bucket)
-_DAYS = "(julianday('now','localtime') - julianday(vms.last_pkg_update))"
+_DAYS = "(julianday(lnow()) - julianday(vms.last_pkg_update))"
 UPD_AGE = {"7": f"{_DAYS} < 7", "30": f"{_DAYS} >= 7 AND {_DAYS} < 30", "90": f"{_DAYS} >= 30 AND {_DAYS} < 90",
            "365": f"{_DAYS} >= 90 AND {_DAYS} < 365", "old": f"{_DAYS} >= 365",
            "unknown": "vms.last_ok_at IS NOT NULL AND vms.last_pkg_update IS NULL"}
@@ -674,7 +682,7 @@ def vm_filters(params):
     if params.get("never_ok"):
         where.append("vms.last_ok_at IS NULL")
     if params.get("stale_scan"):   # no successful scan in the last 7 days (same rule as the dashboard tile)
-        where.append("(vms.last_ok_at IS NULL OR vms.last_ok_at < datetime('now','localtime','-7 days'))")
+        where.append("(vms.last_ok_at IS NULL OR vms.last_ok_at < datetime(lnow(),'-7 days'))")
     if params.get("reboot") == "no":
         where.append("vms.reboot_required=0 AND vms.last_ok_at IS NOT NULL")
     elif params.get("reboot"):
@@ -722,7 +730,15 @@ async def api_vm_tags(request: Request):
     ids = [int(i) for i in body.get("ids", [])]
     if not ids or not (body.get("tag_id") or body.get("name", "").strip()):
         return JSONResponse({"error": "Select servers and a tag"}, status_code=400)
-    tag_id = int(body["tag_id"]) if body.get("tag_id") else get_or_create_tag(body["name"])
+    if body.get("tag_id"):
+        tag_id = int(body["tag_id"])
+    elif body.get("action") == "remove":   # removing a tag that does not exist must not create it
+        row = db.q1("SELECT id FROM tags WHERE name=?", (body["name"].strip(),))
+        if not row:
+            return {"ok": True}
+        tag_id = row["id"]
+    else:
+        tag_id = get_or_create_tag(body["name"])
     with db.tx() as c:
         if body.get("action") == "remove":
             c.executemany("DELETE FROM vm_tags WHERE vm_id=? AND tag_id=?", [(i, tag_id) for i in ids])
@@ -1014,8 +1030,11 @@ async def vm_detail(request: Request, vm_id: int):
     if not vm:
         return redirect("/vms")
     jump = db.q1("SELECT id, name, host FROM vms WHERE id=?", (vm["jump_vm_id"],)) if vm["jump_vm_id"] else None
+    um = unmanaged_rows(vm_id)
     return render(request, "vm_detail.html", vm=vm, vm_tags=tags_by_vm().get(vm_id, []), jump=jump,
-                  unmanaged=unmanaged_rows(vm_id),
+                  unmanaged=[u for u in um if not u["ignored"]],
+                  unmanaged_ignored=sum(1 for u in um if u["ignored"]),
+                  changes_total=db.q1("SELECT COUNT(*) n FROM package_changes WHERE vm_id=?", (vm_id,))["n"],
                   eol_os=eol.os_status(vm), eol_apps=eol.app_status(vm_id, vm["os_id"]), eol_ready=eol.last_update() is not None,
                   packages=db.q("SELECT * FROM packages WHERE vm_id=? ORDER BY container IS NOT NULL, container, name",
                                 (vm_id,)),
@@ -1023,8 +1042,8 @@ async def vm_detail(request: Request, vm_id: int):
                   ports=db.q("SELECT * FROM ports WHERE vm_id=? ORDER BY port", (vm_id,)),
                   services=db.q("SELECT name FROM services WHERE vm_id=? ORDER BY name", (vm_id,)),
                   changes=db.q("SELECT pc.*, sh.finished_at FROM package_changes pc JOIN scan_history sh "
-                               "ON sh.id=pc.scan_id WHERE pc.vm_id=? ORDER BY sh.id DESC, pc.name LIMIT 500", (vm_id,)),
-                  history=db.q("SELECT * FROM scan_history WHERE vm_id=? ORDER BY id DESC LIMIT 30", (vm_id,)),
+                               "ON sh.id=pc.scan_id WHERE pc.vm_id=? ORDER BY sh.id DESC, pc.name LIMIT 2000", (vm_id,)),
+                  history=db.q("SELECT * FROM scan_history WHERE vm_id=? ORDER BY id DESC LIMIT 300", (vm_id,)),
                   running=collector.running)
 
 
@@ -1040,6 +1059,9 @@ async def vm_edit_form(request: Request, vm_id: int):
 async def vm_edit(request: Request, vm_id: int):
     form = await request.form()
     v = vm_form_values(form)
+    if not v["name"] or not v["host"]:
+        return vm_form(request, db.q1("SELECT * FROM vms WHERE id=?", (vm_id,)), error="Name and IP/hostname are required",
+                       draft=v)
     dup = find_duplicate(v["client"], v["host"], v["port"], vm_id)
     if dup:
         return vm_form(request, db.q1("SELECT * FROM vms WHERE id=?", (vm_id,)), error=duplicate_message(dup, v),
@@ -1050,7 +1072,7 @@ async def vm_edit(request: Request, vm_id: int):
     save_jump(vm_id, form)
     set_vm_tags(vm_id, form.getlist("tag_ids"), form.get("new_tags", ""))
     if old and (old["host"], old["port"]) != (v["host"], v["port"]):
-        db.ex("UPDATE vms SET host_key=NULL WHERE id=?", (vm_id,))
+        db.ex("UPDATE vms SET host_key=NULL, pending_host_key=NULL WHERE id=?", (vm_id,))
     db.bump()
     db.audit("vm_editada", v["name"])
     return redirect(f"/vms/{vm_id}")
@@ -1167,6 +1189,13 @@ async def ws_terminal(ws: WebSocket, vm_id: int):
         try:
             first = json.loads(await asyncio.wait_for(ws.receive_text(), 300))
         except Exception:
+            await ws.close()
+            return
+        if "master_password" not in first:
+            # The page was opened while the 5-minute confirmation was valid and it expired before connecting:
+            # not a wrong password, the page has to ask for it
+            await ws.send_bytes(("\r\n\x1b[33m" + i18n._("The master password confirmation expired: reload the page to enter it.")
+                                 + "\x1b[0m\r\n").encode())
             await ws.close()
             return
         if not await stepup(first.get("master_password", ""), f"terminal sudo su - {become}" if become else "terminal"):
@@ -1516,7 +1545,8 @@ async def cve_page(request: Request):
         ctx["error"] = "Write a CVE ID like CVE-2024-6387"
     elif cve_id:
         data, results, sources = await cve_result(cve_id, refresh=bool(p.get("refresh")))
-        db.audit("cve_consulta", cve_id)
+        if p.get("refresh") or not {k for k, v in p.items() if v} - {"id"}:   # the lookup itself, not every filter change on it
+            db.audit("cve_consulta", cve_id)
         shown = cve_filter(results, p)
         counts = {s: len({(r["vm_id"]) for r in results if r["state"] == s}) for s in cve.STATES}
         ctx.update(state_options=[(s, cve.STATE_LABELS[s]) for s in cve.STATES if counts[s]],
@@ -1525,8 +1555,8 @@ async def cve_page(request: Request):
                                 for c in sorted({r["client"] or "" for r in results})])
         ctx.update(results=shown, all_count=len(results), counts=counts, sources=sources, info=cve.info_of(data),
                    vendor=cve.vendor_summary(data), unevaluated=cve.unevaluated(data),
-                   watched=watch.get(cve_id), watch_history=watch.history(cve_id),
-                   watch_events=watch.events(cve_id, limit=20), event_labels=watch.EVENT_LABELS,
+                   watched=watch.get(cve_id), watch_history=watch.history(cve_id, limit=200),   # paged on the page
+                   watch_events=watch.events(cve_id, limit=200), event_labels=watch.EVENT_LABELS,
                    kev=cve.kev_info(cve_id), kev_loaded=cve.kev_loaded(), fetched_at=data.get("fetched_at"),
                    missing_sources=cve.missing_sources(), qs=urlencode(p, doseq=True),
                    vulnerable_ids=sorted({r["vm_id"] for r in shown      # respects the filters
@@ -1555,19 +1585,45 @@ def probe_for(path, probes):
     return probes.get(path.rsplit("/", 1)[-1])
 
 
+def ignored_apps():
+    return {r["app"] for r in db.q("SELECT app FROM unmanaged_ignored")}
+
+
 def unmanaged_rows(vm_id=None):
     probes = {r["bin"]: r["name"] for r in db.q("SELECT name, bin FROM probes WHERE enabled=1")}
+    ignored = ignored_apps()
     sql = ("SELECT u.vm_id, u.path, u.running, v.name vm_name, v.client FROM unmanaged u JOIN vms v ON v.id=u.vm_id"
            + (" WHERE u.vm_id=?" if vm_id else "") + " ORDER BY u.running DESC, u.path")
     return [{**dict(r), "app": unmanaged_app(r["path"]), "exe": r["path"].rsplit("/", 1)[-1],
-             "probe": probe_for(r["path"], probes)} for r in db.q(sql, (vm_id,) if vm_id else ())]
+             "probe": probe_for(r["path"], probes), "ignored": unmanaged_app(r["path"]) in ignored}
+            for r in db.q(sql, (vm_id,) if vm_id else ())]
+
+
+@app.post("/software/unmanaged/ignore")
+async def unmanaged_ignore(request: Request):
+    """Hides (or shows again) an application of the unmanaged software list, on every server."""
+    form = await request.form()
+    app_key = (form.get("app") or "").strip()[:500]
+    if app_key.startswith("/"):
+        if form.get("undo"):
+            db.ex("DELETE FROM unmanaged_ignored WHERE app=?", (app_key,))
+            db.audit("software_ignorado", f"{app_key} shown again")
+        else:
+            db.ex("INSERT OR IGNORE INTO unmanaged_ignored(app, ignored_at) VALUES(?,?)", (app_key, db.now()))
+            db.audit("software_ignorado", f"{app_key} ignored")
+    back = form.get("back") or "/software/unmanaged"
+    return redirect(back if back.startswith("/") and not back.startswith("//") else "/software/unmanaged")
 
 
 @app.get("/software/unmanaged")
 async def unmanaged_page(request: Request):
-    """Every server's software installed outside the packages, grouped by application."""
+    """Every server's software installed outside the packages, grouped by application.
+    Ignored applications are listed apart (?show=ignored)."""
+    show_ignored = request.query_params.get("show") == "ignored"
     groups = {}
     for r in unmanaged_rows():
+        if r["ignored"] != show_ignored:
+            continue
         g = groups.setdefault(r["app"], {"app": r["app"], "servers": {}, "exes": {}, "running": set(),
                                          "probes": set()})
         g["servers"][r["vm_id"]] = r["vm_name"]
@@ -1578,7 +1634,9 @@ async def unmanaged_page(request: Request):
             g["probes"].add(r["probe"])
     apps = sorted(groups.values(), key=lambda g: (-len(g["running"]), -len(g["servers"]), g["app"]))
     scanned = db.q1("SELECT COUNT(DISTINCT vm_id) n FROM unmanaged")["n"]
-    return render(request, "unmanaged.html", apps=apps, scanned=scanned)
+    present = {unmanaged_app(r["path"]) for r in db.q("SELECT DISTINCT path FROM unmanaged")}
+    return render(request, "unmanaged.html", apps=apps, scanned=scanned, show_ignored=show_ignored,
+                  n_ignored=len(ignored_apps() & present), n_pending=len(present - ignored_apps()))
 
 
 @app.get("/cve/watch")
@@ -1897,6 +1955,9 @@ async def create_job(request: Request):
     command = (body.get("command") or "").strip()
     if not ids or not command:
         return JSONResponse({"error": "Select servers and write a command"}, status_code=400)
+    if len(command) > 20000:   # stored in full in the run and in the audit log
+        return JSONResponse({"error": "The command is too long (more than 20,000 characters): copy a script to the servers instead"},
+                            status_code=400)
     timeout_s = max(5, min(int(body.get("timeout") or 60), 3600))
     if not stepup_valid():
         return {"stepup": True}
@@ -1928,11 +1989,33 @@ async def job_page(request: Request, job_id: int):
 
 
 @app.get("/api/jobs/{job_id}")
-async def job_api(job_id: int):
+async def job_api(job_id: int, q: str = ""):
+    """Light status of every server of a run (polled while it runs): no full output, only its first line and
+    size; the output of one server is loaded when it is expanded. q = text to look for in name, host or output."""
     job = db.q1("SELECT * FROM jobs WHERE id=?", (job_id,))
-    results = db.q("""SELECT r.*, v.client, v.host FROM job_results r LEFT JOIN vms v ON v.id=r.vm_id
-                      WHERE job_id=? ORDER BY r.vm_name""", (job_id,))
-    return {"finished": bool(job["finished_at"]), "results": [dict(r) for r in results]}
+    if not job:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    where, args = ["r.job_id=?"], [job_id]
+    if q.strip():
+        like = f"%{q.strip()[:200]}%"
+        where.append("(r.vm_name LIKE ? OR v.host LIKE ? OR r.stdout LIKE ? OR r.stderr LIKE ?)")
+        args += [like] * 4
+    results = db.q(f"""SELECT r.vm_id, r.vm_name, r.status, r.exit_code, r.finished_at, v.client, v.host,
+                              substr(COALESCE(NULLIF(r.stdout, ''), r.stderr, ''), 1, 300) first,
+                              length(COALESCE(r.stdout, '')) + length(COALESCE(r.stderr, '')) size
+                       FROM job_results r LEFT JOIN vms v ON v.id=r.vm_id
+                       WHERE {' AND '.join(where)} ORDER BY r.vm_name""", args)
+    total = db.q1("SELECT COUNT(*) n FROM job_results WHERE job_id=?", (job_id,))["n"]
+    return {"finished": bool(job["finished_at"]), "total": total, "results": [dict(r) for r in results]}
+
+
+@app.get("/api/jobs/{job_id}/output/{vm_id}")
+async def job_output(job_id: int, vm_id: int):
+    """Full output of one server of a run (loaded when its row is expanded)."""
+    r = db.q1("SELECT stdout, stderr, status, finished_at FROM job_results WHERE job_id=? AND vm_id=?", (job_id, vm_id))
+    if not r:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    return dict(r)
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -2058,7 +2141,10 @@ async def settings_probes(request: Request):
         if problem:
             errors.append(problem)
             continue
+        n_err = len(errors)
         cpe = probe_cpe(form.get(f"cpe_{pid}", ""), errors)
+        if len(errors) > n_err:     # a wrong product does not erase the one saved before
+            cpe = db.q1("SELECT cpe FROM probes WHERE id=?", (pid,))["cpe"]
         db.ex("UPDATE probes SET name=?, bin=?, command=?, regex=?, enabled=?, cpe=? WHERE id=?",
               (*vals, 1 if form.get(f"enabled_{pid}") else 0, cpe, pid))
     new = [form.get(f"new_{k}", "").strip() for k in ("name", "bin", "command", "regex")]
@@ -2136,14 +2222,10 @@ DEFAULT_SETTINGS = {"scan_concurrency": 15, "command_concurrency": 20, "auto_sca
 @app.post("/settings")
 async def settings_save(request: Request):
     form = await request.form()
-    limits = {"scan_concurrency": (1, 100), "command_concurrency": (1, 100), "auto_scan_hours": (0, 720),
-              "auto_lock_minutes": (0, 1440), "retention_jobs_days": (1, 3650),
-              "retention_history_days": (1, 3650), "retention_audit_days": (30, 3650)}
-    for key, (lo, hi) in limits.items():
-        try:
-            db.set_setting(key, max(lo, min(hi, int(form.get(key, DEFAULT_SETTINGS[key])))))
-        except ValueError:
-            pass
+    for key in DEFAULT_SETTINGS:
+        value = clamp_setting(key, form.get(key, DEFAULT_SETTINGS[key]))
+        if value is not None:
+            db.set_setting(key, value)
     db.audit("ajustes", "Settings changed")
     return flash("/settings", "saved")
 
@@ -2169,6 +2251,8 @@ def backup_page(request, **ctx):
               (("vms", "vms"), ("commands", "saved_commands"), ("charts", "charts"), ("tags", "tags"))}
     counts["credentials"] = db.q1("SELECT COUNT(*) n FROM credentials WHERE owner_vm_id IS NULL")["n"]
     counts["catalog"] = db.q1("SELECT COUNT(*) n FROM catalog")["n"]
+    counts["watch"] = " + ".join(str(db.q1(f"SELECT COUNT(*) n FROM {t}")["n"])
+                                 for t in ("probes", "cve_watch", "unmanaged_ignored"))
     return render(request, "backup.html", sections=backup.SECTIONS, counts=counts, **ctx)
 
 
@@ -2210,6 +2294,9 @@ def collect_export(sections):
                          ORDER BY vms.client, vms.name"""):
             item = {k: v[k] for k in ("name", "host", "port", "client", "environment", "notes", "host_key")}
             item["tags"] = [t["name"] for t in tmap.get(v["id"], [])]
+            jump = db.q1("SELECT client, host, port FROM vms WHERE id=?", (v["jump_vm_id"],)) if v["jump_vm_id"] else None
+            if jump:    # the bastion, by organization + host + port (ids change between installations)
+                item["jump"] = dict(jump)
             if v["cred_own"]:
                 item["own_credential"] = {"username": v["cred_user"], "password": vault.decrypt(v["password_enc"]),
                                           "sudo_password": vault.decrypt(v["sudo_password_enc"])}
@@ -2223,13 +2310,39 @@ def collect_export(sections):
         data["charts"] = []
         for r in db.q("SELECT * FROM charts ORDER BY position, id"):
             filters = json.loads(r["filters"] or "{}")
-            if filters.get("tag"):
-                filters["tag"] = tag_names.get(int(filters["tag"]), "")
+            if filters.get("tag"):      # tag ids are local to each installation: exported by name
+                filters["tag"] = [tag_names[int(t)] for t in as_list(filters["tag"])
+                                  if str(t).isdigit() and int(t) in tag_names]
             data["charts"].append({k: r[k] for k in ("title", "kind", "dimension", "package", "max_results")}
                                   | {"filters": filters})
+    if "watch" in sections:
+        data["probes"] = [{k: r[k] for k in ("name", "bin", "command", "regex", "enabled", "cpe")}
+                          for r in db.q("SELECT * FROM probes ORDER BY name")]
+        data["cve_watch"] = [{"cve": r["cve"], "note": r["note"], "added_at": r["added_at"]}
+                             for r in db.q("SELECT * FROM cve_watch ORDER BY added_at")]
+        data["unmanaged_ignored"] = [dict(r) for r in db.q("SELECT app, ignored_at FROM unmanaged_ignored ORDER BY app")]
     if "settings" in sections:
         data["settings"] = {k: db.get_setting(k, d) for k, d in DEFAULT_SETTINGS.items()}
+        data["settings"].update({k: v for k in EXTRA_SETTINGS if (v := db.get_setting(k, None)) is not None})
     return data
+
+
+# Other settings carried by the full export (appearance, dashboard, online data). Security-sensitive ones (known
+# host keys, host key policy, safe mode, syslog) are not: they belong to each installation.
+EXTRA_SETTINGS = ("pref_theme", "pref_accent", "pref_density", "pref_date_format", "pref_timezone", "pref_vm_columns",
+                  "dashboard_layout", "dashboard_widgets", "online_updates", "online_min_hours")
+SETTING_LIMITS = {"scan_concurrency": (1, 100), "command_concurrency": (1, 100), "auto_scan_hours": (0, 720),
+                  "auto_lock_minutes": (0, 1440), "retention_jobs_days": (1, 3650),
+                  "retention_history_days": (1, 3650), "retention_audit_days": (30, 3650), "online_min_hours": (1, 168)}
+
+
+def clamp_setting(key, value):
+    """Value of a numeric setting within its limits (None if it is not a number)."""
+    lo, hi = SETTING_LIMITS[key]
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return None
 
 
 def apply_import(data, update):
@@ -2271,6 +2384,7 @@ def apply_import(data, update):
             count("Shared credentials", "added")
 
     shared = {r["name"].lower(): r["id"] for r in shared_creds()}
+    jumps = []
     for v in data.get("vms", []):
         ensure_catalog("client", v.get("client"))
         ensure_catalog("environment", v.get("environment"))
@@ -2298,6 +2412,12 @@ def apply_import(data, update):
         if v.get("tags"):
             current = [t["id"] for t in tags_by_vm().get(vm_id, [])]
             set_vm_tags(vm_id, current, ",".join(v["tags"]))
+        if v.get("jump"):
+            jumps.append((vm_id, v["jump"]))
+    for vm_id, j in jumps:          # once every server exists, so the bastion can be found
+        target = find_duplicate(j.get("client") or "", j.get("host") or "", j.get("port") or 22)
+        if target and target["id"] != vm_id:
+            db.ex("UPDATE vms SET jump_vm_id=? WHERE id=?", (target["id"], vm_id))
 
     for cmd in data.get("commands", []):
         row = db.q1("SELECT id FROM saved_commands WHERE name=?", (cmd["name"],))
@@ -2318,8 +2438,8 @@ def apply_import(data, update):
 
     for ch in data.get("charts", []):
         filters = dict(ch.get("filters") or {})
-        if filters.get("tag"):
-            filters["tag"] = str(get_or_create_tag(filters["tag"]))
+        if filters.get("tag"):          # by name (a single string in older exports)
+            filters["tag"] = [str(get_or_create_tag(n)) for n in as_list(filters["tag"]) if str(n).strip()]
         if db.q1("SELECT id FROM charts WHERE title=? AND dimension=?", (ch["title"], ch["dimension"])):
             count("Charts", "unchanged")
             continue
@@ -2331,11 +2451,51 @@ def apply_import(data, update):
     if "charts" in data:
         db.set_setting("charts_seeded", 1)
 
+    for p in data.get("probes", []):
+        # The same checks as in Settings: a detection runs on every server, the file is not trusted blindly
+        fields = [str(p.get(k) or "").strip() for k in ("name", "bin", "command", "regex")]
+        if probe_problem(*fields):
+            count("Version detections", "unchanged")
+            continue
+        cpe = probe_cpe(p.get("cpe"), [])
+        row = db.q1("SELECT id FROM probes WHERE name=?", (fields[0],))
+        vals = (*fields, 1 if p.get("enabled", 1) else 0, cpe)
+        if row and not update:
+            count("Version detections", "unchanged")
+        elif row:
+            db.ex("UPDATE probes SET name=?, bin=?, command=?, regex=?, enabled=?, cpe=? WHERE id=?", (*vals, row["id"]))
+            count("Version detections", "updated")
+        else:
+            db.ex("INSERT INTO probes(name, bin, command, regex, enabled, cpe) VALUES(?,?,?,?,?,?)", vals)
+            count("Version detections", "added")
+    for w in data.get("cve_watch", []):
+        if not cve.CVE_RE.match(w.get("cve") or ""):
+            continue
+        exists = db.q1("SELECT 1 FROM cve_watch WHERE cve=?", (w["cve"],))
+        if not exists:      # checked again by the maintenance loop within minutes
+            db.ex("INSERT INTO cve_watch(cve, note, added_at) VALUES(?,?,?)", (w["cve"], w.get("note"), w.get("added_at") or db.now()))
+        elif update:
+            db.ex("UPDATE cve_watch SET note=? WHERE cve=?", (w.get("note"), w["cve"]))
+        count("Followed CVEs", "added" if not exists else "updated" if update else "unchanged")
+    for u in data.get("unmanaged_ignored", []):
+        if u.get("app"):
+            exists = db.q1("SELECT 1 FROM unmanaged_ignored WHERE app=?", (u["app"],))
+            db.ex("INSERT OR IGNORE INTO unmanaged_ignored(app, ignored_at) VALUES(?,?)", (u["app"], u.get("ignored_at") or db.now()))
+            count("Ignored software", "unchanged" if exists else "added")
+
+    applied = 0
     for k, val in (data.get("settings") or {}).items():
-        if k in DEFAULT_SETTINGS:
-            db.set_setting(k, val)
+        if k in SETTING_LIMITS:          # numbers: within the same limits as in Settings
+            val = clamp_setting(k, val)
+            if val is None:
+                continue
+        elif k not in EXTRA_SETTINGS:
+            continue
+        db.set_setting(k, val)
+        applied += 1
     if data.get("settings"):
-        summary["Settings"] = {"applied": len(data["settings"])}
+        summary["Settings"] = {"applied": applied}
+        apply_timezone()
     db.bump()
     return summary
 
@@ -2377,6 +2537,8 @@ async def backup_import(request: Request):
 @app.post("/backup/restore-db")
 async def backup_restore_db(request: Request):
     form = await request.form()
+    if busy():   # scans, runs or terminals in progress would keep writing into the restored copy
+        return backup_page(request, error="Scans, runs or terminals are in progress: wait until they finish (or close them) and restore again.")
     raw = await form["file"].read()
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
     tmp.write(raw)
@@ -2400,9 +2562,12 @@ async def backup_restore_db(request: Request):
         if os.path.exists(db.DB_PATH + suffix):
             os.unlink(db.DB_PATH + suffix)
     shutil.move(tmp.name, db.DB_PATH)
+    global stepup_until
+    stepup_until = 0.0
     sessions.clear()
     vault.lock()
     ssh.session_auth.clear()
+    apply_timezone()                # the restored copy may use another time zone
     db.audit("restauracion", f"Exact copy restored; the previous one was saved as {os.path.basename(safety)}")
     resp = redirect("/login")
     resp.delete_cookie(SESSION_COOKIE)
@@ -2420,10 +2585,11 @@ async def auto_scan_loop():
                 continue
             # Servers that ask for credentials when connecting are only scanned automatically if they are "remembered"
             due = [r for r in db.q("""SELECT * FROM vms WHERE
-                                      last_scan_at IS NULL OR last_scan_at < datetime('now', 'localtime', ?)""",
+                                      last_scan_at IS NULL OR last_scan_at < datetime(lnow(), ?)""",
                                    (f"-{hours} hours",)) if not ssh.needs(r)]
-            if collector.start_scans([r["id"] for r in due]):
-                db.audit("escaneo_automatico", f"{len(due)} servers")
+            started = collector.start_scans([r["id"] for r in due])
+            if started:
+                db.audit("escaneo_automatico", f"{started} servers")
         except Exception:
             pass
 
@@ -2434,12 +2600,27 @@ def apply_retention():
     deleted = 0
     with db.tx() as c:
         cutoff = f"-{days['retention_jobs_days']} days"
-        deleted += c.execute("DELETE FROM jobs WHERE created_at < datetime('now','localtime',?)", (cutoff,)).rowcount
+        deleted += c.execute("DELETE FROM jobs WHERE created_at < datetime(lnow(),?)", (cutoff,)).rowcount
         cutoff = f"-{days['retention_history_days']} days"
-        deleted += c.execute("DELETE FROM scan_history WHERE finished_at < datetime('now','localtime',?)",
+        deleted += c.execute("DELETE FROM scan_history WHERE finished_at < datetime(lnow(),?)",
                              (cutoff,)).rowcount
-        deleted += c.execute("DELETE FROM audit WHERE ts < datetime('now','localtime',?)",
-                             (f"-{days['retention_audit_days']} days",)).rowcount
+        # Followed CVEs: old checks and events (the first check of each CVE is kept as its starting point)
+        deleted += c.execute("""DELETE FROM cve_watch_history WHERE checked_at < datetime(lnow(),?)
+                                AND id NOT IN (SELECT MIN(id) FROM cve_watch_history GROUP BY cve)""",
+                             (cutoff,)).rowcount
+        deleted += c.execute("DELETE FROM cve_watch_events WHERE at < datetime(lnow(),?)", (cutoff,)).rowcount
+        # Many scans in a row with nothing new: only the last 500 per server are kept (and their changes)
+        deleted += c.execute("""DELETE FROM scan_history WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER()
+                                OVER (PARTITION BY vm_id ORDER BY id DESC) rn FROM scan_history) WHERE rn > 500)""").rowcount
+        cutoff = f"-{days['retention_audit_days']} days"
+        last = c.execute("SELECT id, hash FROM audit WHERE ts < datetime(lnow(),?) ORDER BY id DESC LIMIT 1",
+                         (cutoff,)).fetchone()
+        if last:   # anchor of the chain: the first record kept must point to the last one deleted
+            c.execute("INSERT INTO settings(key, value) VALUES('audit_anchor', ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (last[1] or "",))
+            deleted += c.execute("DELETE FROM audit WHERE id <= ?", (last[0],)).rowcount
+        # Runs: besides the age limit, only the latest 1000 are kept (each one can hold the output of many servers)
+        deleted += c.execute("DELETE FROM jobs WHERE id NOT IN (SELECT id FROM jobs ORDER BY id DESC LIMIT 1000)").rowcount
     db.conn().execute("PRAGMA optimize")
     if deleted > 5000:
         db.conn().execute("VACUUM")
@@ -2525,7 +2706,13 @@ async def maintenance_loop():
             if vault.initialized and eol.enabled():
                 pending = watch.due()
                 if pending:
-                    await check_watch(pending[0])
+                    try:
+                        await check_watch(pending[0])
+                    except Exception as e:
+                        # Marked as checked (with the error): otherwise it would be retried every minute
+                        # and the other followed CVEs would never get their turn
+                        db.ex("UPDATE cve_watch SET checked_at=?, last_error=? WHERE cve=?",
+                              (db.now(), f"{type(e).__name__}: {e}"[:300], pending[0]))
         except Exception:
             pass
 

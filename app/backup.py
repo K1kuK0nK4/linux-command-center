@@ -18,7 +18,8 @@ SECTIONS = {
     "organization": "Clients, environments and tags",
     "commands": "Saved commands",
     "charts": "Dashboard charts",
-    "settings": "Settings (concurrency, automatic scan)",
+    "watch": "Version detections, followed CVEs and ignored software",
+    "settings": "Settings (concurrency, automatic scan, appearance, dashboard layout)",
 }
 
 

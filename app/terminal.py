@@ -62,7 +62,13 @@ async def session(ws: WebSocket, vm_id: int, become: str | None, first_msg=None)
     ACTIVE[sid] = {"conn": conn, "vm_id": vm_id, "vm_name": vm["name"], "since": db.now(), "become": become,
                    # memory only: used by the file panel in "As root (sudo)" mode
                    "sudo_password": sudo_password(vm, override)}
-    await ws.send_text(json.dumps({"t": "session", "sid": sid}))
+    try:
+        await ws.send_text(json.dumps({"t": "session", "sid": sid}))
+    except Exception:
+        # The tab was closed while connecting: nothing is left open (an entry here would block the auto-lock)
+        ACTIVE.pop(sid, None)
+        conn.close()
+        return
     try:
         async with conn:
             proc = await conn.create_process(term_type="xterm-256color", term_size=(120, 32), encoding=None)

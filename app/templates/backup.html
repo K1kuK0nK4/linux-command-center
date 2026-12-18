@@ -19,7 +19,7 @@
     <form method="post" action="/backup/export" class="form" style="max-width:none" autocomplete="off">
       <label>What to include</label>
       {% set n = {'vms': counts.vms, 'credentials': counts.credentials, 'organization': counts.catalog ~ ' + ' ~ counts.tags,
-                  'commands': counts.commands, 'charts': counts.charts, 'settings': ''} %}
+                  'commands': counts.commands, 'charts': counts.charts, 'watch': counts.watch, 'settings': ''} %}
       {% for key, label in sections.items() %}
       <label class="inline" style="margin:4px 0"><input type="checkbox" name="s_{{ key }}" value="1" checked>
         {{ label }} {% if n[key] != '' %}<span class="muted small">({{ n[key] }})</span>{% endif %}</label><br>

@@ -149,7 +149,7 @@ def compute(chart, filters):
                 add(FAMILY.get(v["os_family"], v["os_family"]),
                     _link({**base, "os_family": v["os_family"] or NONE_VALUE}))
             elif dim in ("client", "environment"):
-                add(v[dim] or '(no organization)' if dim == 'client' else '(no environment)',
+                add(v[dim] or ('(no organization)' if dim == 'client' else '(no environment)'),
                     _link({**base, dim: v[dim] or NONE_VALUE}))
             elif dim == "status":
                 add(STATUS.get(v["last_scan_status"], v["last_scan_status"]),

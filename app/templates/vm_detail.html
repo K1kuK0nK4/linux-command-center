@@ -117,7 +117,7 @@
   <a href="#" data-tab="ports">Ports ({{ ports|length }})</a>
   <a href="#" data-tab="services">Services ({{ services|length }})</a>
   <a href="#" data-tab="unmanaged">Unmanaged software ({{ unmanaged|length }})</a>
-  <a href="#" data-tab="changes">Changes ({{ changes|length }})</a>
+  <a href="#" data-tab="changes">Changes ({{ changes_total }})</a>
   <a href="#" data-tab="history">Scan history</a>
 </div>
 
@@ -127,17 +127,17 @@
     {% if places %}<select id="pkg-where">
       <option value="">Host and containers</option><option value="__host__">Host only</option>
       {% for c in places %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>{% endif %}</div>
-  <div class="table-wrap"><table id="pkg-table">
+  <div class="table-wrap"><table id="pkg-table" class="paged" data-page-size="50">
     <thead><tr><th class="sortable">Package</th><th class="sortable">Version</th><th class="sortable">Arch.</th><th class="sortable">Source</th><th class="sortable">Where</th></tr></thead>
     <tbody>{% for p in packages %}<tr data-where="{{ p.container or '__host__' }}"><td>{{ p.name }}</td><td class="mono">{{ p.version }}</td><td>{{ p.arch }}</td>
       <td>{% if p.source == 'probe' %}<span class="badge b-info" title="Version obtained by running the program (not from a package)">detection</span>{% else %}{{ p.source }}{% endif %}</td>
       <td>{% if p.container %}<span class="badge b-muted">{{ p.container }}</span>{% else %}<span class="muted">Host</span>{% endif %}</td></tr>{% endfor %}</tbody>
-  </table></div>
+  </table><div class="pager"></div></div>
   <div class="hint">"detection" = version obtained by running the program (e.g. <code>nginx -v</code>), useful for software installed outside packages.</div>
 </div>
 {% if vm.container_count is not none %}
 <div class="tab" id="tab-containers">
-  <div class="table-wrap"><table>
+  <div class="table-wrap"><table class="paged" data-page-size="25">
     <thead><tr><th>Container</th><th>Image</th><th>Status</th><th>Image OS</th><th>Packages</th><th>Ports</th><th></th></tr></thead>
     <tbody>{% for c in containers %}<tr>
       <td><b>{{ c.name }}</b><div class="muted small mono">{{ c.runtime }} · {{ c.cid }}</div></td>
@@ -148,16 +148,16 @@
       <td class="mono small">{{ c.ports or '' }}</td>
       <td class="small warn">{{ c.error or '' }}</td>
     </tr>{% else %}<tr><td colspan="7" class="muted">It has Docker/Podman but no containers.</td></tr>{% endfor %}</tbody>
-  </table></div>
+  </table><div class="pager"></div></div>
   <div class="hint">Only running containers are inventoried inside. Read-only commands are used (nothing is installed); if Docker requires root, sudo is used and recorded in the Audit log.</div>
 </div>
 {% endif %}
 <div class="tab" id="tab-ports">
-  <div class="table-wrap"><table>
+  <div class="table-wrap"><table class="paged" data-page-size="25">
     <thead><tr><th>Protocol</th><th>Address</th><th>Port</th></tr></thead>
     <tbody>{% for p in ports %}<tr><td>{{ p.proto }}</td><td class="mono">{{ p.address }}</td><td>{{ p.port }}</td></tr>
     {% else %}<tr><td colspan="3" class="muted">No data</td></tr>{% endfor %}</tbody>
-  </table></div>
+  </table><div class="pager"></div></div>
   <div class="hint">Listening ports. Addresses 0.0.0.0 / * / :: listen on all interfaces.</div>
 </div>
 <div class="tab" id="tab-services">
@@ -168,35 +168,40 @@
     application…): nobody patches them with <code>dnf</code>/<code>apt</code>. Found by reading the running processes and
     <code>/opt</code>, <code>/usr/local</code>, <code>/srv</code>; nothing is run. Create a version detection to check them in the CVE lookup.</div>
   <div class="table-wrap"><table class="paged" data-page-size="15">
-    <thead><tr><th>Program</th><th>Application</th><th>Running</th><th>Version detection</th></tr></thead>
+    <thead><tr><th>Program</th><th>Application</th><th>Running</th><th>Version detection</th><th></th></tr></thead>
     <tbody>{% for u in unmanaged %}<tr>
       <td class="mono small">{{ u.path }}</td><td class="mono small">{{ u.app }}</td>
       <td>{% if u.running %}<span class="badge b-warn">running</span>{% endif %}</td>
       <td>{% if u.probe %}<span class="muted small">detected by “{{ u.probe }}”</span>
         {% else %}<a class="btn" href="/settings?new_name={{ u.exe|urlencode }}&new_bin={{ u.exe|urlencode }}&new_command={{ (u.exe ~ ' --version')|urlencode }}#probes">Create detection</a>{% endif %}</td>
-    </tr>{% else %}<tr><td colspan="4" class="muted">Nothing found (or the server has not been scanned since this check exists).</td></tr>{% endfor %}</tbody>
+      <td><form method="post" action="/software/unmanaged/ignore"><input type="hidden" name="app" value="{{ u.app }}">
+        <input type="hidden" name="back" value="/vms/{{ vm.id }}#unmanaged">
+        <button type="submit" title="Reviewed and not worth following: hide it on every server">Ignore</button></form></td>
+    </tr>{% else %}<tr><td colspan="5" class="muted">Nothing found (or the server has not been scanned since this check exists).</td></tr>{% endfor %}</tbody>
   </table><div class="pager"></div></div>
+  {% if unmanaged_ignored %}<p class="small muted">{{ unmanaged_ignored }} ignored: <a href="/software/unmanaged?show=ignored">see them</a>.</p>{% endif %}
 </div>
 <div class="tab" id="tab-changes">
   <div class="filters"><input data-filter="#chg-table" placeholder="Filter changes..."></div>
-  <div class="table-wrap"><table id="chg-table">
+  <div class="table-wrap"><table id="chg-table" class="paged" data-page-size="25">
     <thead><tr><th>Detected</th><th>Package</th><th>Change</th><th>Before</th><th>Now</th></tr></thead>
     <tbody>{% for c in changes %}<tr><td class="small">{{ c.finished_at }}</td>
       <td>{{ c.name }}{% if c.container %} <span class="badge b-muted">{{ c.container }}</span>{% endif %}</td>
       <td><span class="badge {{ 'b-ok' if c.change == 'added' else 'b-bad' if c.change == 'removed' else 'b-info' }}">{{ c.change }}</span></td>
       <td class="mono">{{ c.old_version or '' }}</td><td class="mono">{{ c.new_version or '' }}</td></tr>
     {% else %}<tr><td colspan="5" class="muted">No changes recorded (they are calculated from the second scan on).</td></tr>{% endfor %}</tbody>
-  </table></div>
+  </table><div class="pager"></div></div>
+  {% if changes_total > changes|length %}<p class="small muted">Showing the latest {{ changes|length }} of {{ changes_total }} changes.</p>{% endif %}
 </div>
 <div class="tab" id="tab-history">
-  <div class="table-wrap"><table>
+  <div class="table-wrap"><table class="paged" data-page-size="15">
     <thead><tr><th>Date</th><th>Status</th><th>Packages</th><th>+ / − / ↑</th><th>Error</th></tr></thead>
     <tbody>{% for h in history %}<tr><td>{{ h.finished_at }}</td>
       <td><span class="badge st {{ 'b-ok' if h.status == 'ok' else 'b-bad' }}">{{ h.status }}</span></td>
       <td>{{ h.pkg_count or '' }}</td><td>{% if h.status == 'ok' %}{{ h.added or 0 }} / {{ h.removed or 0 }} / {{ h.changed or 0 }}{% endif %}</td>
-      <td class="small bad">{{ h.error or '' }}</td></tr>
+      <td class="small bad" title="{{ h.error or '' }}">{{ (h.error or '')|truncate(200) }}</td></tr>
     {% else %}<tr><td colspan="5" class="muted">Never scanned</td></tr>{% endfor %}</tbody>
-  </table></div>
+  </table><div class="pager"></div></div>
 </div>
 
 <form method="post" action="/vms/{{ vm.id }}/delete" data-confirm="Delete {{ vm.name }} and all its inventory?" style="margin-top:24px">
@@ -209,9 +214,12 @@
   const pkgQ = document.getElementById("pkg-q"), pkgWhere = document.getElementById("pkg-where");
   function applyPkgFilter() {
     const q = pkgQ.value.toLowerCase(), w = pkgWhere ? pkgWhere.value : "";
-    document.querySelectorAll("#pkg-table tbody tr").forEach((tr) => {
-      tr.style.display = tr.textContent.toLowerCase().includes(q) && (!w || tr.dataset.where === w) ? "" : "none";
+    const table = document.getElementById("pkg-table");
+    table.querySelectorAll("tbody tr").forEach((tr) => {
+      tr.dataset.out = tr.textContent.toLowerCase().includes(q) && (!w || tr.dataset.where === w) ? "" : "1";
     });
+    table.currentPage = 0;
+    table.repage();
   }
   pkgQ.addEventListener("input", applyPkgFilter);
   if (pkgWhere) pkgWhere.addEventListener("change", applyPkgFilter);

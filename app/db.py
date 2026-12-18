@@ -217,6 +217,12 @@ CREATE TABLE IF NOT EXISTS unmanaged (
     PRIMARY KEY (vm_id, path)
 );
 
+-- Applications of the unmanaged software list that were reviewed and are not worth following
+CREATE TABLE IF NOT EXISTS unmanaged_ignored (
+    app TEXT PRIMARY KEY,
+    ignored_at TEXT NOT NULL
+);
+
 -- CVEs being followed: re-checked every day; their history shows how the exposure evolves
 CREATE TABLE IF NOT EXISTS cve_watch (
     cve TEXT PRIMARY KEY,
@@ -252,6 +258,9 @@ def conn():
         os.makedirs(DATA_DIR, exist_ok=True)
         _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
         _conn.row_factory = sqlite3.Row
+        # lnow(): current time in the app's time zone (the one chosen in Settings, like every stored date).
+        # SQLite's 'localtime' uses the container's zone instead, which shifts every "older than" cut-off.
+        _conn.create_function("lnow", 0, now)
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.execute("PRAGMA foreign_keys=ON")
         _conn.executescript(SCHEMA)
@@ -446,8 +455,10 @@ def audit(action, detail=""):
 
 def verify_audit(key):
     """Checks the chain. Returns (records checked, signed, list of problems)."""
-    problems, prev, checked, keyed = [], None, 0, 0
-    for r in q("SELECT * FROM audit ORDER BY id"):
+    # When retention deleted the oldest records, the hash of the last deleted one is kept as the anchor: the first
+    # remaining record must point to it (so cutting records from the start of the chain is noticed too)
+    problems, prev, checked, keyed = [], get_setting("audit_anchor", None), 0, 0
+    for r in conn().execute("SELECT * FROM audit ORDER BY id"):
         checked += 1
         if prev is not None and (r["prev_hash"] or "") != prev:
             problems.append((r["id"], "A previous record is missing or was changed (broken chain)"))

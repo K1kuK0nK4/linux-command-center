@@ -199,7 +199,7 @@ def store(cve, data):
 def prune():
     """The cache never grows without limit: lookups older than a day, or beyond the newest CACHE_MAX, are
     deleted (looking them up again just asks the sources again)."""
-    db.ex("DELETE FROM online_data WHERE source='cve' AND fetched_at < datetime('now','localtime','-1 day')")
+    db.ex("DELETE FROM online_data WHERE source='cve' AND fetched_at < datetime(lnow(),'-1 day')")
     db.ex("""DELETE FROM online_data WHERE source='cve' AND key NOT IN
              (SELECT key FROM online_data WHERE source='cve' ORDER BY fetched_at DESC LIMIT ?)""", (CACHE_MAX,))
 

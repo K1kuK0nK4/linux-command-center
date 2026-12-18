@@ -53,21 +53,23 @@
   <summary><b>Follow-up history</b> <span class="muted small">· changes since it was followed</span></summary>
   <div class="grid" style="margin-top:10px">
     <div>
-      <table>
+      <table class="paged" data-page-size="5">
         <thead><tr><th>Date</th><th>What changed</th></tr></thead>
         <tbody>{% for e in watch_events %}<tr><td class="small" style="white-space:nowrap">{{ e.at }}</td>
           <td><span class="badge {{ 'b-ok' if e.kind in ('patched', 'fix_published') else 'b-bad' if e.kind == 'new_affected' else 'b-warn' if e.kind == 'check_failed' else 'b-muted' }}">{{ event_labels[e.kind] }}</span>
             <span class="small">{{ e.detail }}</span></td></tr>
         {% else %}<tr><td colspan="2" class="muted">No changes yet.</td></tr>{% endfor %}</tbody>
       </table>
+      <div class="pager"></div>
     </div>
     <div>
-      <table>
+      <table class="paged" data-page-size="5">
         <thead><tr><th>Check</th><th>Affected</th><th>No fix yet</th><th>Patched</th></tr></thead>
         <tbody>{% for h in watch_history %}<tr><td class="small">{{ h.at }}</td>
           <td class="{{ 'bad' if (h.vulnerable or 0) + (h.upstream_vulnerable or 0) + (h.vulnerable_nofix or 0) + (h.wontfix or 0) }}">{{ (h.vulnerable or 0) + (h.upstream_vulnerable or 0) + (h.vulnerable_nofix or 0) + (h.wontfix or 0) }}</td>
           <td>{{ (h.vulnerable_nofix or 0) + (h.wontfix or 0) }}</td><td>{{ (h.patched or 0) + (h.upstream_patched or 0) }}</td></tr>{% endfor %}</tbody>
       </table>
+      <div class="pager"></div>
     </div>
   </div>
 </details>
@@ -125,7 +127,7 @@
   </span>
 </form>
 {% if results %}
-<div class="table-wrap"><table id="cve-table">
+<div class="table-wrap"><table id="cve-table" class="paged" data-page-size="50">
   <thead><tr><th class="sortable">Server</th><th class="sortable">Where</th><th class="sortable">OS</th><th class="sortable">Package</th>
     <th class="sortable">Installed</th><th class="sortable">Fixed in</th><th class="sortable">Advisory</th><th class="sortable">Status</th></tr></thead>
   <tbody>{% for r in results %}<tr>
@@ -147,7 +149,7 @@
       {% elif r.state == 'not_affected' %}<span class="badge st b-ok">Not affected</span>
       {% else %}<span class="badge st b-muted" title="The vendor has no information for this OS version, or its source did not answer">No data</span>{% endif %}</td>
   </tr>{% endfor %}</tbody>
-</table></div>
+</table><div class="pager"></div></div>
 {% elif all_count == 0 %}
 <p class="muted">No server in the inventory has a package mentioned by the vendors for this CVE.</p>
 {% endif %}

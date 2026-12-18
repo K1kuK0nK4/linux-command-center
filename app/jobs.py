@@ -5,7 +5,7 @@ import shlex
 from . import db
 from .ssh import SSHError, connect, sudo_password
 
-MAX_OUTPUT = 200_000
+MAX_OUTPUT = 100_000   # per stream and server: keeps the database small with many servers and runs
 RUNNING = {}   # job_id -> running task (so it can be cancelled)
 
 

@@ -8,7 +8,7 @@
 <p class="muted">Each followed CVE is checked again every day (with the online data switch on): the sources are asked again and
   compared with the inventory, and the changes are recorded. To follow a CVE, look it up and press <b>Follow this CVE</b>.</p>
 
-<div class="table-wrap"><table>
+<div class="table-wrap"><table class="paged" data-page-size="15">
   <thead><tr><th class="sortable">CVE</th><th>Note</th><th class="sortable">Affected now</th><th class="sortable">No fix yet</th>
     <th class="sortable">Patched</th><th class="sortable">Last check</th><th>Last change</th><th></th></tr></thead>
   <tbody>{% for w in watched %}<tr>
@@ -26,7 +26,7 @@
       {{ w.last_event.detail|truncate(90) }}{% endif %}</td>
     <td><form method="post" action="/cve/watch/{{ w.cve }}/check"><button type="submit">Check now</button></form></td>
   </tr>{% else %}<tr><td colspan="8" class="muted">No CVE is being followed yet.</td></tr>{% endfor %}</tbody>
-</table></div>
+</table><div class="pager"></div></div>
 
 {% if events %}
 <div class="card" style="margin-top:16px">
